@@ -270,7 +270,16 @@ export default function ContactModal({
     }
   }, [isOpen, contact, initialCompanyId]);
 
-  if (!isOpen) return null;
+  useEscapeLayer(
+    isOpen,
+    () => {
+      if (isSaving) return false;
+      onClose();
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleAddPhone = () => {
     setPhones((prev) => [...prev, { id: generateCtId(), label: 'Mobile', value: '' }]);
@@ -555,17 +564,6 @@ export default function ContactModal({
       setIsSaving(false);
     }
   };
-
-  useEscapeLayer(
-    isOpen,
-    () => {
-      if (isSaving) return false;
-      onClose();
-    },
-    ESCAPE_PRIORITY_NESTED_MODAL
-  );
-
-  if (!isOpen || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
