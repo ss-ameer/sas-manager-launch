@@ -37,6 +37,7 @@ export interface NormalizedExtractedLineItem {
   lead_time_note: string;
   remarks?: string | null;
   is_composite_set?: boolean;
+  scale_sub_components_with_parent?: boolean;
   sub_components?: LineItemComponent[];
   attributes: ProductAttribute[];
   image_url?: string;
@@ -430,8 +431,22 @@ export function parseStructuredSubComponent(
   rawSub: any,
   index: number
 ): ParsedSubComponentResult {
-  const itemName = fixEngineeringTypos(String(rawSub?.item_name || rawSub?.name || '').trim());
-  const qty = Number(rawSub?.quantity) > 0 ? Number(rawSub.quantity) : 1;
+  const rawExplicitName = rawSub?.item_name || rawSub?.name || rawSub?.title || rawSub?.text || '';
+  const fallbackDescAsName = !rawExplicitName ? rawSub?.description || '' : '';
+  const itemName = fixEngineeringTypos(String(rawExplicitName || fallbackDescAsName).trim());
+  const rawQty = Number(rawSub?.quantity);
+  const qty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : 1;
+  const rawQtyMode = String(rawSub?.qty_mode || '').trim().toLowerCase();
+  const qtyMode: 'per_unit' | 'fixed' | undefined =
+    rawQtyMode === 'per_unit'
+      ? 'per_unit'
+      : rawQtyMode === 'fixed'
+      ? 'fixed'
+      : rawSub?.is_per_unit === true
+      ? 'per_unit'
+      : rawSub?.is_per_unit === false
+      ? 'fixed'
+      : undefined;
   const unit = String(rawSub?.unit || rawSub?.uom || 'Nos').trim() || 'Nos';
   const unitPrice = Number(rawSub?.unit_price) || 0;
   const costPrice = Number(rawSub?.cost_price) || 0;
@@ -511,7 +526,7 @@ export function parseStructuredSubComponent(
   }
 
   // 4. Process rawSub.description & rawSub.scope_note (multi-line composition vs KV)
-  const rawDescSource = [rawSub?.description, rawSub?.scope_note]
+  const rawDescSource = [!rawExplicitName ? '' : rawSub?.description, rawSub?.scope_note]
     .map((x) => fixEngineeringTypos(String(x || '')).trim())
     .filter(Boolean)
     .join('\n');
@@ -710,6 +725,7 @@ export function parseStructuredSubComponent(
     remark: finalRemark,
     ...(cleanDescription ? { description: cleanDescription } : {}),
     quantity: qty,
+    ...(qtyMode ? { qty_mode: qtyMode } : {}),
     unit,
     cost_price: costPrice,
     unit_price: unitPrice,
@@ -728,6 +744,72 @@ export function parseStructuredSubComponent(
   };
 
   return { component, extractedSiblings };
+}
+
+function parseOptionalBooleanFlag(val: unknown): boolean | undefined {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const s = val.trim().toLowerCase();
+    if (s === 'true') return true;
+    if (s === 'false') return false;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves parent-level `scale_sub_components_with_parent` and per-row `qty_mode`
+ * for extracted composite sub-items (`sub_components` / `included_items`).
+ *
+ * - Respects an explicit `auto_scale_qty` / `scale_sub_components_with_parent` flag when present.
+ * - Defaults to unscaled (`false` / `undefined`) when no per-unit signal is present so literal
+ *   PDF total quantities (e.g. `2 x Top and bottom distribution system` under `02 Nos.`) stay `2`.
+ * - If any sub-component explicitly carries `is_per_unit: true` or `qty_mode: 'per_unit'`,
+ *   enables `scale_sub_components_with_parent: true` so per-unit quantities never print unscaled.
+ */
+export function resolveExtractedIncludedItemsScaling(
+  rawItem: any,
+  subs: LineItemComponent[]
+): {
+  scale_sub_components_with_parent: boolean | undefined;
+  sub_components: LineItemComponent[];
+} {
+  const explicitParentFlag =
+    parseOptionalBooleanFlag(rawItem?.scale_sub_components_with_parent) ??
+    parseOptionalBooleanFlag(rawItem?.auto_scale_qty) ??
+    parseOptionalBooleanFlag(rawItem?.scaleSubComponentsWithParent);
+
+  const hasExplicitPerUnitSub = subs.some((s) => s.qty_mode === 'per_unit');
+
+  if (explicitParentFlag === true) {
+    return {
+      scale_sub_components_with_parent: true,
+      sub_components: subs
+    };
+  }
+
+  if (hasExplicitPerUnitSub) {
+    // If parent explicitly had false alongside mixed per_unit vs unflagged subs, lock unflagged siblings as 'fixed'
+    const normalizedSubs =
+      explicitParentFlag === false
+        ? subs.map((s) => (s.qty_mode ? s : { ...s, qty_mode: 'fixed' as const }))
+        : subs;
+    return {
+      scale_sub_components_with_parent: true,
+      sub_components: normalizedSubs
+    };
+  }
+
+  if (explicitParentFlag === false) {
+    return {
+      scale_sub_components_with_parent: false,
+      sub_components: subs
+    };
+  }
+
+  return {
+    scale_sub_components_with_parent: undefined,
+    sub_components: subs
+  };
 }
 
 /**
@@ -1005,8 +1087,15 @@ export function normalizeExtractedLineItems(
       countryOfOrigin = '';
     }
 
-    // 4. Normalize sub_components structurally
-    const rawSubs: any[] = Array.isArray(item.sub_components) ? item.sub_components : [];
+    // 4. Normalize sub_components structurally (supports sub_components or included_items alias)
+    const rawSubs: any[] =
+      Array.isArray(item.sub_components) && item.sub_components.length > 0
+        ? item.sub_components
+        : Array.isArray(item.included_items) && item.included_items.length > 0
+        ? item.included_items
+        : Array.isArray(item.sub_components)
+        ? item.sub_components
+        : [];
     const normalizedSubs: LineItemComponent[] = [];
     const deferredSiblings: LineItemComponent[] = [];
 
@@ -1044,6 +1133,11 @@ export function normalizeExtractedLineItems(
     finalSubs = finalSubs.map((s, idx) => ({ ...s, sn: String(idx + 1) }));
 
     const isComposite = finalSubs.length > 0;
+    const scalingResolution = isComposite
+      ? resolveExtractedIncludedItemsScaling(item, finalSubs)
+      : { scale_sub_components_with_parent: undefined, sub_components: finalSubs };
+    finalSubs = scalingResolution.sub_components;
+    const resolvedScaleSubComponentsWithParent = scalingResolution.scale_sub_components_with_parent;
     let finalParentAttrs = parentAttrs;
     let finalDescription = rawDesc;
 
@@ -1157,6 +1251,9 @@ export function normalizeExtractedLineItems(
       hs_code: hsCode || undefined,
       lead_time_note: finalLeadTime,
       is_composite_set: isComposite ? true : Boolean(item.is_composite_set) || undefined,
+      ...(resolvedScaleSubComponentsWithParent !== undefined
+        ? { scale_sub_components_with_parent: resolvedScaleSubComponentsWithParent }
+        : {}),
       sub_components: isComposite ? finalSubs : undefined,
       attributes: finalParentAttrs
     };

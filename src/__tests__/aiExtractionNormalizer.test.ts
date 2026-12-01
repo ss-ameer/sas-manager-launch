@@ -6,8 +6,10 @@ import {
   isFlowRateValue,
   isGenericGlobalDeliveryPhrase,
   isPlaceholderSubRemark,
-  parseStructuredSubComponent
+  parseStructuredSubComponent,
+  resolveExtractedIncludedItemsScaling
 } from '../utils/aiExtractionNormalizer';
+import { resolveSubComponentDisplayQty } from '../utils/subComponentQty';
 import {
   extractTextFromXlsxBuffer,
   excelColRefToIndex,
@@ -686,6 +688,160 @@ test('inferMimeTypeFromFileName resolves missing/generic MIME types by extension
   assert.strictEqual(inferMimeTypeFromFileName('quote.pdf', ''), 'application/pdf');
   assert.strictEqual(inferMimeTypeFromFileName('unknown.bin', ''), 'application/octet-stream');
   assert.strictEqual(inferMimeTypeFromFileName('anything.bin', 'image/png'), 'image/png');
+});
+
+// ---------------------------------------------------------------------------
+// 7. Track U14 — Scanned Included Items Qty, Auto-Scale & Exact Wording
+// ---------------------------------------------------------------------------
+test('Track U14: keeps literal PDF sub-item qty (2) unscaled when parent Qty = 2 and auto_scale_qty is false/omitted', () => {
+  const items = normalizeExtractedLineItems([
+    {
+      item_name: 'FRP Pressure Vessel 48" x 72"',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 9800,
+      is_composite_set: true,
+      auto_scale_qty: false,
+      included_items: [
+        {
+          item_name: 'Top and bottom distribution system',
+          quantity: 2,
+          unit: 'Nos',
+          unit_price: 0,
+          is_included_accessory: true
+        },
+        {
+          item_name: 'Motorized Alternating Valve (MAV)',
+          quantity: 1,
+          unit: 'Nos',
+          unit_price: 0,
+          is_included_accessory: true
+        }
+      ]
+    }
+  ]);
+
+  assert.strictEqual(items.length, 1);
+  assert.strictEqual(items[0].scale_sub_components_with_parent, false);
+  const subs = items[0].sub_components || [];
+  assert.strictEqual(subs.length, 2);
+  assert.strictEqual(subs[0].item_name, 'Top and bottom distribution system');
+  assert.strictEqual(subs[1].item_name, 'Motorized Alternating Valve (MAV)');
+
+  // Effective rendered quantities on final quote match literal PDF counts (2 and 1)
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(subs[0], items[0].quantity, items[0].scale_sub_components_with_parent).effectiveQty,
+    2
+  );
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(subs[1], items[0].quantity, items[0].scale_sub_components_with_parent).effectiveQty,
+    1
+  );
+});
+
+test('Track U14: scales divided per-unit sub-item qty (1 -> 2) when auto_scale_qty=true or is_per_unit=true while locking fixed siblings', () => {
+  const itemsWithAutoScale = normalizeExtractedLineItems([
+    {
+      item_name: 'FRP Pressure Vessel 48" x 72"',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 9800,
+      is_composite_set: true,
+      auto_scale_qty: true,
+      included_items: [
+        {
+          title: 'Top and bottom distribution system',
+          quantity: 1,
+          qty_mode: 'per_unit',
+          unit: 'Nos',
+          unit_price: 0
+        },
+        {
+          title: 'Single Common Pressure Gauge Manifold',
+          quantity: 1,
+          qty_mode: 'fixed',
+          unit: 'Set',
+          unit_price: 0
+        }
+      ]
+    }
+  ]);
+
+  assert.strictEqual(itemsWithAutoScale[0].scale_sub_components_with_parent, true);
+  const subsA = itemsWithAutoScale[0].sub_components || [];
+  assert.strictEqual(subsA[0].qty_mode, 'per_unit');
+  assert.strictEqual(subsA[1].qty_mode, 'fixed');
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(subsA[0], 2, itemsWithAutoScale[0].scale_sub_components_with_parent).effectiveQty,
+    2
+  );
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(subsA[1], 2, itemsWithAutoScale[0].scale_sub_components_with_parent).effectiveQty,
+    1
+  );
+
+  // Conflict safeguard: AI returns is_per_unit: true on a sub-item but leaves auto_scale_qty: false on parent
+  const itemsWithConflict = normalizeExtractedLineItems([
+    {
+      item_name: 'FRP Pressure Vessel 48" x 72"',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 9800,
+      is_composite_set: true,
+      auto_scale_qty: false,
+      included_items: [
+        {
+          item_name: 'Top and bottom distribution system',
+          quantity: 1,
+          is_per_unit: true,
+          unit: 'Nos',
+          unit_price: 0
+        },
+        {
+          item_name: 'Motorized Alternating Valve (MAV)',
+          quantity: 1,
+          unit: 'Nos',
+          unit_price: 0
+        }
+      ]
+    }
+  ]);
+
+  assert.strictEqual(itemsWithConflict[0].scale_sub_components_with_parent, true);
+  const subsB = itemsWithConflict[0].sub_components || [];
+  assert.strictEqual(subsB[0].qty_mode, 'per_unit');
+  assert.strictEqual(subsB[1].qty_mode, 'fixed');
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(subsB[0], 2, itemsWithConflict[0].scale_sub_components_with_parent).effectiveQty,
+    2
+  );
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(subsB[1], 2, itemsWithConflict[0].scale_sub_components_with_parent).effectiveQty,
+    1
+  );
+});
+
+test('Track U14: resolveExtractedIncludedItemsScaling handles undefined flags cleanly and preserves exact PDF sub-item wording', () => {
+  const { component } = parseStructuredSubComponent(
+    {
+      text: 'Top and bottom distribution system with hub & lateral assembly',
+      quantity: 1.5,
+      is_per_unit: true,
+      unit: 'Set'
+    },
+    0
+  );
+  assert.strictEqual(component.item_name, 'Top and bottom distribution system with hub & lateral assembly');
+  assert.strictEqual(component.quantity, 1.5);
+  assert.strictEqual(component.qty_mode, 'per_unit');
+
+  const unflagged = resolveExtractedIncludedItemsScaling({}, [
+    { ...component, qty_mode: undefined }
+  ]);
+  assert.strictEqual(unflagged.scale_sub_components_with_parent, undefined);
+
+  const perUnitDetected = resolveExtractedIncludedItemsScaling({}, [component]);
+  assert.strictEqual(perUnitDetected.scale_sub_components_with_parent, true);
 });
 
 (async () => {

@@ -405,6 +405,7 @@ Keep it warm, professional, and brief (3-5 sentences max). Output ONLY the Whats
 export interface ExtractedCatalogSubComponent {
   item_name: string;
   quantity: number;
+  qty_mode?: 'per_unit' | 'fixed';
   unit: string;
   description?: string;
   brand_make?: string;
@@ -431,6 +432,7 @@ export interface ExtractedCatalogProductItem {
   description?: string;
   attributes?: Array<{ key: string; value: string }>;
   is_composite_set?: boolean;
+  scale_sub_components_with_parent?: boolean;
   sub_components?: ExtractedCatalogSubComponent[];
   family_group_name?: string;
   variant_label?: string;
@@ -1065,7 +1067,12 @@ function normalizeExtractedCatalogBatch(
         }
       );
 
-      const rawSubs: any[] = Array.isArray(item.sub_components) ? item.sub_components : [];
+      const rawSubs: any[] =
+        Array.isArray(item.sub_components) && item.sub_components.length > 0
+          ? item.sub_components
+          : Array.isArray(item.included_items)
+          ? item.included_items
+          : [];
       const cleanSubs: ExtractedCatalogSubComponent[] = rawSubs
         .map((sub: any) => {
           const subName = String(sub?.item_name || sub?.name || sub?.description || '').trim();
@@ -1080,9 +1087,17 @@ function normalizeExtractedCatalogBatch(
                 model_part_no: subModelInit
               }
             );
+          const rawSubQtyMode = String(sub?.qty_mode || '').trim().toLowerCase();
+          const qtyMode: 'per_unit' | 'fixed' | undefined =
+            rawSubQtyMode === 'per_unit' || sub?.is_per_unit === true
+              ? 'per_unit'
+              : rawSubQtyMode === 'fixed' || sub?.is_per_unit === false
+              ? 'fixed'
+              : undefined;
           return {
             item_name: subName,
-            quantity: Math.max(1, Number(sub?.quantity) || 1),
+            quantity: Number(sub?.quantity) > 0 ? Number(sub.quantity) : 1,
+            ...(qtyMode ? { qty_mode: qtyMode } : {}),
             unit: normalizeCatalogUnit(sub?.unit || 'Nos'),
             description: String(sub?.description || sub?.technical_Highlight || '').trim() || undefined,
             brand_make: subRescued.brand_make || undefined,
@@ -1124,6 +1139,13 @@ function normalizeExtractedCatalogBatch(
         description: cleanDesc,
         attributes: cleanAttrs,
         is_composite_set: Boolean(item.is_composite_set || cleanSubs.length > 0),
+        ...((item.scale_sub_components_with_parent ?? item.auto_scale_qty) !== undefined
+          ? {
+              scale_sub_components_with_parent: Boolean(
+                item.scale_sub_components_with_parent ?? item.auto_scale_qty
+              )
+            }
+          : {}),
         sub_components: cleanSubs.length > 0 ? cleanSubs : undefined,
         family_group_name: String(item.family_group_name || item.product_family || '').trim() || undefined,
         variant_label: formattedVarLabel

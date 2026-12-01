@@ -70,10 +70,12 @@ REQUIRED JSON OUTPUT FORMAT:
       "cogs_amount": null,
       "remarks": null,
       "is_composite_set": false,
+      "scale_sub_components_with_parent": false,
       "sub_components": [
         {
           "item_name": "string",
           "quantity": 1,
+          "qty_mode": "fixed",
           "unit": "Nos",
           "unit_price": 0,
           "is_included_accessory": true,
@@ -151,9 +153,13 @@ HIGH-PRECISION EXTRACTION RULES FOR ENTITIES, CONTACTS & COMMERCIAL TERMS:
      * Leave parent "description" null or "" on composite sets when the system is already structured in "sub_components" + "attributes" — do NOT synthesize a redundant narrative summary paragraph.
    - STRUCTURED SUB-COMPONENTS & STRICT NO-FABRICATION:
      * For EACH sub-component, populate dedicated "brand_make", "model_part_no", "country_of_origin", and structured "attributes": [{ "key": "...", "value": "..." }] whenever present in the source (e.g. Clack WS3 valve -> brand_make: "Clack", model_part_no: "WS3", country_of_origin: "USA", attributes: [{ "key": "In/Out Size", "value": "3\\"" }, { "key": "Installation", "value": "Top Mount" }, { "key": "Operation", "value": "Automatic, Programmable" }, { "key": "Application", "value": "Filtration" }]).
+     * Preserve the exact PDF wording and technical terms verbatim for each sub-component's "item_name" and "description" without paraphrasing, hallucinating, or silently dropping any listed included item.
      * Use sub-component "description" ONLY for genuine multi-line composition details that do not fit simple key-value pairs (e.g. multi-layer graded filter media breakdowns with Anthracite / Silica Sand / Gravel weights & bag counts).
      * STRICT NO-FABRICATION RULE: Leave sub-component "remark" null or "" when the source has no remark. NEVER invent placeholder text like "Standard", "N/A", "Included", or "Standard accessory" on items like Vacuum Breaker, Flange Kits, or Riser Pipes!
-     * DUPLEX / MULTI-UNIT ACCURACY: Watch carefully for distinct hardware items like "MAV: 1 No." / "Motorized Alternating Valve", "Brine Tank", "Flow Meter", or "Control Valves", and extract each as its own sub-component with the EXACT per-set quantity stated in the source — NEVER halve duplex quantities (e.g. 2 Nos vessels stays quantity: 2) and NEVER fabricate counts.
+     * PARENT QTY > 1 & SUB-COMPONENT QUANTITY / AUTO-SCALE ACCURACY (CRITICAL):
+       1) PREFERRED — Extract the LITERAL total line quantity stated on the PDF for each sub-component (e.g., if parent quantity is 2 ("02 Nos." vessels) and the PDF says "2 x Top and bottom distribution system" or "MAV: 1 No.", return sub_component quantity: 2 or 1 with "qty_mode": "fixed" and parent "scale_sub_components_with_parent": false).
+       2) ALTERNATIVE — Only if you divide the stated PDF count by the parent quantity to express a PER-UNIT sub-component quantity (e.g., 2 / 2 = 1 per vessel), you MUST set parent "scale_sub_components_with_parent": true AND that sub-component's "qty_mode": "per_unit" (and "qty_mode": "fixed" on any sibling whose quantity must NOT multiply by parent quantity).
+       3) NEVER return a divided per-unit sub-component quantity while leaving "scale_sub_components_with_parent": false! Never halve duplex/multi-unit hardware counts silently and never fabricate counts.
    - BOTH "key" and "value" strings MUST be non-empty strings for each attribute object.
 
 4. RAW EXCEL TAB-DELIMITED ROWS & COPY-PASTED TEXT RULES:

@@ -1306,6 +1306,7 @@ export default function EnquiryForm({
       extractionAbortRef.current = null;
     }
     setIsExtracting(false);
+    setExtractionElapsedSec(0);
     setExtractionStatusText('');
     setExtractionError(null);
     if (triggerToast) {
@@ -4379,39 +4380,57 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               )
             : undefined;
 
-        // Preserve all structured sub-component fields (brand, model, origin, attributes, description, remark)
-        const rawSubList: any[] = Array.isArray(item.sub_components) ? item.sub_components : [];
+        // Preserve all structured sub-component fields (brand, model, origin, attributes, description, remark, qty_mode)
+        const rawSubList: any[] =
+          Array.isArray(item.sub_components) && item.sub_components.length > 0
+            ? item.sub_components
+            : Array.isArray(item.included_items)
+            ? item.included_items
+            : [];
         let extractedSubs = rawSubList
-          .map((sub: any, sIdx: number) => ({
-            id: sub.id || `sub_${Date.now()}_${sIdx + 1}`,
-            sn: String(sIdx + 1),
-            item_name: String(sub.item_name || sub.name || '').trim(),
-            remark: String(sub.remark || '').trim(),
-            ...(sub.description ? { description: String(sub.description).trim() } : {}),
-            quantity: Number(sub.quantity) || 1,
-            unit: String(sub.unit || 'Nos').trim(),
-            cost_price: Number(sub.cost_price) || 0,
-            unit_price: Number(sub.unit_price) || 0,
-            total_price: (Number(sub.quantity) || 1) * (Number(sub.unit_price) || 0),
-            line_total: (Number(sub.quantity) || 1) * (Number(sub.unit_price) || 0),
-            is_included_accessory:
-              sub.is_included_accessory !== undefined
-                ? Boolean(sub.is_included_accessory)
-                : (Number(sub.unit_price) || 0) <= 0,
-            ...(sub.brand_make ? { brand_make: String(sub.brand_make).trim() } : {}),
-            ...(sub.model_part_no ? { model_part_no: String(sub.model_part_no).trim() } : {}),
-            ...(sub.country_of_origin ? { country_of_origin: String(sub.country_of_origin).trim() } : {}),
-            ...(Array.isArray(sub.attributes) && sub.attributes.length > 0
-              ? { attributes: sub.attributes, show_attributes: sub.show_attributes !== false }
-              : {})
-          }))
+          .map((sub: any, sIdx: number) => {
+            const subQty = Number(sub.quantity) > 0 ? Number(sub.quantity) : 1;
+            const subUnitPrice = Number(sub.unit_price) || 0;
+            const resolvedSubQtyMode: 'per_unit' | 'fixed' | undefined =
+              sub.qty_mode === 'per_unit' || sub.qty_mode === 'fixed'
+                ? sub.qty_mode
+                : sub.is_per_unit === true
+                ? 'per_unit'
+                : sub.is_per_unit === false
+                ? 'fixed'
+                : undefined;
+            return {
+              id: sub.id || `sub_${Date.now()}_${sIdx + 1}`,
+              sn: String(sIdx + 1),
+              item_name: String(sub.item_name || sub.name || sub.title || '').trim(),
+              remark: String(sub.remark || '').trim(),
+              ...(sub.description ? { description: String(sub.description).trim() } : {}),
+              quantity: subQty,
+              ...(resolvedSubQtyMode ? { qty_mode: resolvedSubQtyMode } : {}),
+              unit: String(sub.unit || 'Nos').trim(),
+              cost_price: Number(sub.cost_price) || 0,
+              unit_price: subUnitPrice,
+              total_price: subQty * subUnitPrice,
+              line_total: subQty * subUnitPrice,
+              is_included_accessory:
+                sub.is_included_accessory !== undefined
+                  ? Boolean(sub.is_included_accessory)
+                  : subUnitPrice <= 0,
+              ...(sub.brand_make ? { brand_make: String(sub.brand_make).trim() } : {}),
+              ...(sub.model_part_no ? { model_part_no: String(sub.model_part_no).trim() } : {}),
+              ...(sub.country_of_origin ? { country_of_origin: String(sub.country_of_origin).trim() } : {}),
+              ...(Array.isArray(sub.attributes) && sub.attributes.length > 0
+                ? { attributes: sub.attributes, show_attributes: sub.show_attributes !== false }
+                : {})
+            };
+          })
           .filter((sub: any) => Boolean(sub.item_name));
 
-        // Fallback: if AI left sub_components empty, scan description for "2 x ..." / "1 x ..." included lines
+        // Fallback: if AI left sub_components empty, scan description for "2 x ..." / "1 × ..." included lines
         if (extractedSubs.length === 0 && rawDesc) {
           const descLines = String(rawDesc).split(/\r?\n/);
           descLines.forEach((line, lIdx) => {
-            const m = line.trim().match(/^(\d+)\s*[xX]\s+(.+)$/);
+            const m = line.trim().match(/^(\d+(?:\.\d+)?)\s*[xX×]\s+(.+)$/);
             if (m && m[2]) {
               extractedSubs.push({
                 id: `sub_${Date.now()}_${lIdx + 1}`,
@@ -4478,6 +4497,15 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
           cost_price: finalCostPrice,
           total_price: Number((qty * finalUnitPrice).toFixed(2)),
           is_composite_set: isCompositeItem ? true : undefined,
+          ...(isCompositeItem &&
+          (item.scale_sub_components_with_parent !== undefined ||
+            item.auto_scale_qty !== undefined)
+            ? {
+                scale_sub_components_with_parent: Boolean(
+                  item.scale_sub_components_with_parent ?? item.auto_scale_qty
+                )
+              }
+            : {}),
           sub_components: isCompositeItem ? extractedSubs : undefined,
           brand_make: extractedBrand || (!isCompositeItem ? matchedCatalogProd?.brand_make : undefined) || undefined,
           model_part_no: extractedModel || (!isCompositeItem ? matchedCatalogProd?.model_part_no : undefined) || undefined,
@@ -4794,8 +4822,10 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
     // 180 second safety timeout for text AI refinement
     const textController = new AbortController();
+    let textTimedOut = false;
     extractionAbortRef.current = textController;
     const textTimeoutId = setTimeout(() => {
+      textTimedOut = true;
       textController.abort();
     }, 180000);
 
@@ -4812,11 +4842,22 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         salespersons,
         textController.signal,
         preferredModel,
-        (statusText) => setExtractionStatusText(statusText),
+        (statusText) => {
+          if (extractionAbortRef.current === textController && !userStoppedExtractionRef.current) {
+            setExtractionStatusText(statusText);
+          }
+        },
         aiScanMode
       );
 
       clearTimeout(textTimeoutId);
+      if (
+        userStoppedExtractionRef.current ||
+        textController.signal.aborted ||
+        extractionAbortRef.current !== textController
+      ) {
+        return;
+      }
 
       applyExtractedData(data);
 
@@ -4837,7 +4878,11 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       setRawTextInput(textContent);
     } catch (err: any) {
       clearTimeout(textTimeoutId);
-      if (userStoppedExtractionRef.current) {
+      if (
+        userStoppedExtractionRef.current ||
+        extractionAbortRef.current !== textController ||
+        (!textTimedOut && textController.signal.aborted)
+      ) {
         return;
       }
       console.warn('Text extraction AI refinement note:', err);
@@ -4861,10 +4906,11 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         }
       }
     } finally {
+      clearTimeout(textTimeoutId);
       if (extractionAbortRef.current === textController) {
         extractionAbortRef.current = null;
+        setIsExtracting(false);
       }
-      setIsExtracting(false);
     }
   };
 
@@ -4924,8 +4970,10 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
     // Set up AbortController for a generous 180-second (3-minute) ceiling
     const controller = new AbortController();
+    let didTimeout = false;
     extractionAbortRef.current = controller;
     const timeoutId = setTimeout(() => {
+      didTimeout = true;
       controller.abort();
     }, 180000);
 
@@ -5022,6 +5070,14 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         requestPayload.isBase64 = false;
       }
 
+      if (
+        userStoppedExtractionRef.current ||
+        controller.signal.aborted ||
+        extractionAbortRef.current !== controller
+      ) {
+        return;
+      }
+
       const networkStart = Date.now();
       const userGeminiKey = localStorage.getItem('omni_user_gemini_api_key') || '';
       const preferredModel = selectedAiModel || 'auto';
@@ -5035,11 +5091,23 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         salespersons,
         controller.signal,
         preferredModel,
-        (statusText) => setExtractionStatusText(statusText),
+        (statusText) => {
+          if (extractionAbortRef.current === controller && !userStoppedExtractionRef.current) {
+            setExtractionStatusText(statusText);
+          }
+        },
         aiScanMode
       );
 
       clearTimeout(timeoutId);
+      if (
+        userStoppedExtractionRef.current ||
+        controller.signal.aborted ||
+        extractionAbortRef.current !== controller
+      ) {
+        return;
+      }
+
       networkRequestTime = Date.now() - networkStart;
 
       const stateStart = Date.now();
@@ -5057,8 +5125,12 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       }
     } catch (err: any) {
       clearTimeout(timeoutId);
-      if (userStoppedExtractionRef.current) {
-        // User explicitly clicked [Stop Autofill] — exit cleanly with zero error banner
+      if (
+        userStoppedExtractionRef.current ||
+        extractionAbortRef.current !== controller ||
+        (!didTimeout && controller.signal.aborted)
+      ) {
+        // User explicitly clicked [Stop Autofill] or superseded the scan — exit cleanly with zero error banner
         return;
       }
 
@@ -5109,8 +5181,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       clearTimeout(timeoutId);
       if (extractionAbortRef.current === controller) {
         extractionAbortRef.current = null;
+        setIsExtracting(false);
       }
-      setIsExtracting(false);
     }
   };
 
@@ -10459,18 +10531,6 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                             </option>
                           ))}
                         </select>
-
-                        {isExtracting && (
-                          <button
-                            type="button"
-                            onClick={handleStopExtraction}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-lg shadow-xs transition cursor-pointer"
-                            title="Stop AI Autofill immediately and keep source files attached"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Stop Autofill</span>
-                          </button>
-                        )}
                       </div>
                     </div>
 
@@ -10579,7 +10639,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                       </div>
                     )}
 
-                    {/* Dynamic AI Extraction heartbeat / status ticker with instant Stop button */}
+                    {/* Dynamic AI Extraction heartbeat / status ticker (aborted via single pinned Stop Autofill button in top bar) */}
                     {isExtracting && (
                       <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl p-4 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -10589,14 +10649,6 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                               AI Document Autofill Running ({extractionElapsedSec}s / 180s max)
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={handleStopExtraction}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-lg shadow-xs transition cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Stop Autofill</span>
-                          </button>
                         </div>
                         <div className="pl-6.5 space-y-1">
                           <p className="text-xs text-blue-700 dark:text-blue-300 font-medium font-sans">
@@ -10604,7 +10656,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                           </p>
                           {extractionElapsedSec >= 45 ? (
                             <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium font-sans">
-                              Complex scan in progress — you can keep editing Client &amp; Details above while this finishes, or click Stop Autofill anytime.
+                              Complex scan in progress — you can keep editing Client &amp; Details above while this finishes, or click Stop Autofill in the top bar anytime.
                             </p>
                           ) : (
                             <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
@@ -10714,28 +10766,16 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                 <span>{file.include_in_quote_annex ? 'In Quote Annex' : '+ Quote Annex'}</span>
                               </button>
 
-                              {isExtracting ? (
-                                <button
-                                  type="button"
-                                  onClick={handleStopExtraction}
-                                  className="flex items-center space-x-1.5 px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition text-[10px] font-sans font-bold border border-rose-700 cursor-pointer"
-                                  title="Stop AI Autofill immediately and keep this file attached"
-                                >
-                                  <X className="w-3 h-3" />
-                                  <span>Stop ({extractionElapsedSec}s)</span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => handleExtractFromAttachment(file)}
-                                  disabled={uploading}
-                                  className="flex items-center space-x-1.5 px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-600 dark:text-blue-300 rounded-lg transition text-[10px] font-sans font-medium border border-blue-200 dark:border-blue-800 disabled:opacity-50 cursor-pointer"
-                                  title="AI Document Autofill: Extracts client company, line items, and attributes using Gemini AI"
-                                >
-                                  <Sparkles className="w-3 h-3 text-blue-500 fill-blue-500" />
-                                  <span>Autofill Form</span>
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleExtractFromAttachment(file)}
+                                disabled={isExtracting || uploading}
+                                className="flex items-center space-x-1.5 px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-600 dark:text-blue-300 rounded-lg transition text-[10px] font-sans font-medium border border-blue-200 dark:border-blue-800 disabled:opacity-50 cursor-pointer"
+                                title="AI Document Autofill: Extracts client company, line items, and attributes using Gemini AI"
+                              >
+                                <Sparkles className="w-3 h-3 text-blue-500 fill-blue-500" />
+                                <span>Autofill Form</span>
+                              </button>
 
                               <button
                                 type="button"
@@ -10772,27 +10812,16 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                               <Pencil className="w-3 h-3" />
                               <span>Edit Pasted Text</span>
                             </button>
-                            {isExtracting ? (
-                              <button
-                                type="button"
-                                onClick={handleStopExtraction}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[10px] font-sans font-bold border border-rose-700 transition cursor-pointer"
-                              >
-                                <X className="w-3 h-3" />
-                                <span>Stop ({extractionElapsedSec}s)</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleExtractFromRawText(pastedSourceText)}
-                                disabled={uploading}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-600 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-lg text-[10px] font-sans font-semibold transition disabled:opacity-50 cursor-pointer"
-                                title="Re-run AI Autofill on the pasted source text"
-                              >
-                                <Sparkles className="w-3 h-3 text-blue-500 fill-blue-500" />
-                                <span>Autofill Form</span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleExtractFromRawText(pastedSourceText)}
+                              disabled={isExtracting || uploading}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-600 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-lg text-[10px] font-sans font-semibold transition disabled:opacity-50 cursor-pointer"
+                              title="Re-run AI Autofill on the pasted source text"
+                            >
+                              <Sparkles className="w-3 h-3 text-blue-500 fill-blue-500" />
+                              <span>Autofill Form</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
