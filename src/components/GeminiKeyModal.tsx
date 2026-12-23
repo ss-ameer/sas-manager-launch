@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { KeyRound, ExternalLink, Check, Trash2, Eye, EyeOff, ShieldCheck, Info, X } from 'lucide-react';
+import { Z_NESTED_MODAL } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_NESTED_MODAL } from '../utils/escapeStack';
 
@@ -36,7 +38,7 @@ export default function GeminiKeyModal({
     ESCAPE_PRIORITY_NESTED_MODAL
   );
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleSave = () => {
     const trimmed = apiKey.trim();
@@ -64,8 +66,8 @@ export default function GeminiKeyModal({
     if (onKeySaved) onKeySaved('');
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+  return createPortal(
+    <div className={`fixed inset-0 ${Z_NESTED_MODAL} flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200`}>
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden font-sans">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 bg-white flex items-center justify-between">
@@ -188,6 +190,7 @@ export default function GeminiKeyModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

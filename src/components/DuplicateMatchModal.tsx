@@ -1,8 +1,10 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Company } from '../types';
 import { AlertTriangle, Building2, Phone, Mail, ShieldAlert, X, GitMerge, Plus } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ResolutionManagerModal from './ResolutionManagerModal';
+import { Z_BLOCKING_DIALOG } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
 
@@ -64,9 +66,11 @@ export default function DuplicateMatchModal({
   onCancel,
 }: DuplicateMatchModalProps) {
   const handleDismiss = onClose || onCancel || (() => {});
+  const delegatesToResolutionManager =
+    !existingCompany && Boolean(candidateName || matchReason || existingRecordName);
 
   useEscapeLayer(
-    isOpen,
+    isOpen && !delegatesToResolutionManager,
     () => {
       handleDismiss();
     },
@@ -76,7 +80,7 @@ export default function DuplicateMatchModal({
   if (!isOpen) return null;
 
   // If passed directly via ResolutionManagerModal props without existingCompany, fallback to ResolutionManagerModal
-  if (!existingCompany && (candidateName || matchReason || existingRecordName)) {
+  if (delegatesToResolutionManager) {
     return (
       <ResolutionManagerModal
         isOpen={isOpen}
@@ -123,9 +127,11 @@ export default function DuplicateMatchModal({
     }
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
+      <div className={`fixed inset-0 ${Z_BLOCKING_DIALOG} flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs`}>
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -228,6 +234,7 @@ export default function DuplicateMatchModal({
           </div>
         </motion.div>
       </div>
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

@@ -1,6 +1,10 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, GitMerge, UserPlus, RefreshCw, X, Building, UserCheck, ArrowRight, ShieldAlert, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { Z_BLOCKING_DIALOG } from '../constants/zIndex';
+import { useEscapeLayer } from '../hooks/useEscapeLayer';
+import { ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
 
 export interface RecordFieldComparison {
   label: string;
@@ -53,7 +57,15 @@ export default function ResolutionManagerModal({
   onIgnore,
   onCancel,
 }: ResolutionManagerModalProps) {
-  if (!isOpen) return null;
+  useEscapeLayer(
+    isOpen,
+    () => {
+      onCancel();
+    },
+    ESCAPE_PRIORITY_BLOCKING_DIALOG
+  );
+
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const percentMatch = Math.round(similarityScore * 100);
 
@@ -97,9 +109,9 @@ export default function ResolutionManagerModal({
     });
   }
 
-  return (
+  return createPortal(
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
+      <div className={`fixed inset-0 ${Z_BLOCKING_DIALOG} flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs`}>
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -237,6 +249,7 @@ export default function ResolutionManagerModal({
           </div>
         </motion.div>
       </div>
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

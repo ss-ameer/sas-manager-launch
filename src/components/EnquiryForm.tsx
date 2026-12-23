@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Z_STUDIO, Z_BLOCKING_DIALOG } from '../constants/zIndex';
+import { createPortal } from 'react-dom';
+import { Z_STUDIO, Z_NESTED_MODAL, Z_BLOCKING_DIALOG } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
-import { ESCAPE_PRIORITY_STUDIO, ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
+import { ESCAPE_PRIORITY_STUDIO, ESCAPE_PRIORITY_NESTED_MODAL, ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
 import { sanitizeAuditPayload } from '../utils/sanitizeAuditLog';
 import { mergeFreshSubComponentsIntoStudioSubs } from '../utils/catalogVariantUtils';
 import {
@@ -6124,6 +6125,48 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
   // Layered LIFO Escape dismissal: prevent Escape from wiping dirty edits OR falling through to EnquiryDetail underneath
   useEscapeLayer(
+    newCompanyModal,
+    () => {
+      setNewCompanyModal(false);
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  useEscapeLayer(
+    showNewContactModal,
+    () => {
+      setShowNewContactModal(false);
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  useEscapeLayer(
+    newCategoryModal,
+    () => {
+      if (submittingCategory) return false;
+      setNewCategoryModal(false);
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  useEscapeLayer(
+    rawTextModalOpen,
+    () => {
+      if (isExtracting) return false;
+      setRawTextModalOpen(false);
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  useEscapeLayer(
+    showConfirmRegistrationModal && Boolean(unregisteredEntities),
+    () => {
+      setShowConfirmRegistrationModal(false);
+    },
+    ESCAPE_PRIORITY_BLOCKING_DIALOG
+  );
+
+  useEscapeLayer(
     showCatalogModal,
     () => {
       setShowCatalogModal(false);
@@ -11096,8 +11139,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       </div>
 
       {/* Inline Create New Company Modal overlay */}
-      {newCompanyModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4">
+      {newCompanyModal && typeof document !== 'undefined' && createPortal(
+        <div className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}>
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col">
             <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-wider">
@@ -11484,12 +11527,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Inline Create New Contact Modal overlay */}
-      {showNewContactModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4">
+      {showNewContactModal && typeof document !== 'undefined' && createPortal(
+        <div className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}>
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col">
             <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-wider">
@@ -11677,12 +11721,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Inline Create New Category Modal overlay (Admin privilege protection) */}
-      {newCategoryModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4">
+      {newCategoryModal && typeof document !== 'undefined' && createPortal(
+        <div className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}>
           <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col">
             <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-wider flex items-center gap-2">
@@ -11831,11 +11876,12 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Product Catalog Modal */}
-      {showCatalogModal && (
+      {showCatalogModal && typeof document !== 'undefined' && createPortal(
         <div className={`fixed inset-0 ${Z_BLOCKING_DIALOG} flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150`}>
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[96vh] sm:max-h-[90vh] overflow-hidden animate-in zoom-in-95 duration-150">
             {/* Header */}
@@ -12186,12 +12232,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Raw Excel Row / RFQ Text AI Paste Modal */}
-      {rawTextModalOpen && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150">
+      {rawTextModalOpen && typeof document !== 'undefined' && createPortal(
+        <div className={`fixed inset-0 bg-black/50 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150`}>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-2xl p-4 sm:p-6 space-y-4 max-h-[96vh] sm:max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
@@ -12293,12 +12340,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Confirm Registration Modal for Unregistered Entities */}
-      {showConfirmRegistrationModal && unregisteredEntities && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150">
+      {showConfirmRegistrationModal && unregisteredEntities && typeof document !== 'undefined' && createPortal(
+        <div className={`fixed inset-0 bg-black/60 backdrop-blur-xs ${Z_BLOCKING_DIALOG} flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150`}>
           <div className="bg-white border border-amber-200 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[90vh]">
             <div className="bg-gradient-to-r from-amber-500 to-amber-600 text-white p-4 flex items-center justify-between shrink-0">
               <div className="flex items-center space-x-2">
@@ -12496,7 +12544,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Duplicate Fuzzy Match Warning Modal */}
