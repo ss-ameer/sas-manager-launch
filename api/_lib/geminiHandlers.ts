@@ -7,8 +7,9 @@
  * BYOK (`x-user-gemini-api-key`) + `process.env.GEMINI_API_KEY` client resolution,
  * Auto-Cascade model fallback, client-abort awareness, and JSON error formatting.
  */
+import fs from "node:fs";
+import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
-import firebaseConfig from "../../firebase-applet-config.json";
 import {
   createFirebaseAuthMiddleware,
   createGeminiRateLimitMiddleware,
@@ -16,15 +17,15 @@ import {
   verifyFirebaseIdToken,
   type AuthenticatedRequest,
   type VerifiedFirebaseUser,
-} from "../../src/utils/serverAuth";
+} from "../../src/utils/serverAuth.js";
 import {
   getExtractionSystemPrompt,
   getCatalogExtractionSystemPrompt,
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
   buildCompatibleGenerationConfig,
-} from "../../src/utils/aiExtractionPrompt";
-import { normalizeExtractedLineItems } from "../../src/utils/aiExtractionNormalizer";
+} from "../../src/utils/aiExtractionPrompt.js";
+import { normalizeExtractedLineItems } from "../../src/utils/aiExtractionNormalizer.js";
 
 export interface GeminiApiRequest {
   method?: string;
@@ -65,12 +66,62 @@ export const PLACEHOLDER_API_KEYS = new Set([
   "placeholder",
 ]);
 
+let cachedConfigProjectId: string | null = null;
+
+function loadFirebaseProjectIdFromConfig(): string {
+  if (cachedConfigProjectId !== null) {
+    return cachedConfigProjectId;
+  }
+
+  const candidatePaths: string[] = [
+    path.resolve(process.cwd(), "firebase-applet-config.json"),
+  ];
+  if (process.env.LAMBDA_TASK_ROOT) {
+    candidatePaths.push(
+      path.resolve(process.env.LAMBDA_TASK_ROOT, "firebase-applet-config.json")
+    );
+  }
+  if (typeof __dirname === "string") {
+    candidatePaths.push(
+      path.resolve(__dirname, "../firebase-applet-config.json"),
+      path.resolve(__dirname, "../../firebase-applet-config.json")
+    );
+  }
+
+  for (const configPath of candidatePaths) {
+    try {
+      if (!fs.existsSync(configPath)) continue;
+      const raw = fs.readFileSync(configPath, "utf8");
+      const parsed = JSON.parse(raw) as { projectId?: unknown };
+      if (typeof parsed?.projectId === "string" && parsed.projectId.trim()) {
+        cachedConfigProjectId = parsed.projectId.trim();
+        return cachedConfigProjectId;
+      }
+    } catch {
+      // Try next candidate path silently
+    }
+  }
+
+  cachedConfigProjectId = "";
+  return cachedConfigProjectId;
+}
+
+const DEPRECATED_GEMINI_MODELS = new Set(["gemini-4-argon"]);
+
+function sanitizePreferredModel(preferredModel: unknown): string {
+  const normalized = typeof preferredModel === "string" ? preferredModel.trim() : "";
+  if (!normalized || normalized === "auto" || DEPRECATED_GEMINI_MODELS.has(normalized)) {
+    return "auto";
+  }
+  return normalized;
+}
+
 export function resolveFirebaseProjectId(env: Record<string, string | undefined> = process.env): string {
   return (
     env.FIREBASE_PROJECT_ID ||
     env.GOOGLE_CLOUD_PROJECT ||
     env.GCLOUD_PROJECT ||
-    (firebaseConfig as { projectId?: string })?.projectId ||
+    loadFirebaseProjectIdFromConfig() ||
     ""
   ).trim();
 }
@@ -503,14 +554,15 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
       Array.isArray(salespersons) ? salespersons : []
     );
 
+    const safePreferredModel = sanitizePreferredModel(preferredModel);
     const defaultCascade =
       normalizedScanMode === "deep"
-        ? [...DEEP_MODEL_CASCADE, "gemini-2.5-flash"]
+        ? [...DEEP_MODEL_CASCADE]
         : [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
     const modelsPool = Array.from(
       new Set(
-        preferredModel && preferredModel !== "auto"
-          ? [preferredModel, ...defaultCascade.filter((m) => m !== preferredModel)]
+        safePreferredModel !== "auto"
+          ? [safePreferredModel, ...defaultCascade.filter((m) => m !== safePreferredModel)]
           : defaultCascade
       )
     );
@@ -862,15 +914,16 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
       workspaceCatalogGuidelines: String(workspaceCatalogGuidelines || ""),
     });
 
+    const safePreferredModel = sanitizePreferredModel(preferredModel);
     const defaultCascade =
       normalizedScanMode === "deep"
-        ? [...DEEP_MODEL_CASCADE, "gemini-2.5-flash"]
+        ? [...DEEP_MODEL_CASCADE]
         : [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
 
     const modelsPool = Array.from(
       new Set(
-        preferredModel && preferredModel !== "auto"
-          ? [preferredModel, ...defaultCascade.filter((m) => m !== preferredModel)]
+        safePreferredModel !== "auto"
+          ? [safePreferredModel, ...defaultCascade.filter((m) => m !== safePreferredModel)]
           : defaultCascade
       )
     );

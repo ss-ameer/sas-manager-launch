@@ -1,4 +1,4 @@
-import { LineItemComponent, ProductAttribute } from '../types';
+import type { LineItemComponent, ProductAttribute } from '../types.js';
 
 /**
  * Pure deterministic post-extraction normalizer for AI RFQ / Proposal line items

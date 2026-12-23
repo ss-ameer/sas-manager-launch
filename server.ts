@@ -9,7 +9,7 @@ import {
   handleQuickAssist,
   handleExtractCatalogProducts,
   handleHealthCheck,
-} from "./api/_lib/geminiHandlers";
+} from "./api/_lib/geminiHandlers.js";
 
 dotenv.config();
 

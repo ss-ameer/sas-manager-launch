@@ -1,6 +1,6 @@
 import {
   createProtectedGeminiHandler,
   handleExtractCatalogProducts,
-} from '../_lib/geminiHandlers';
+} from '../_lib/geminiHandlers.js';
 
 export default createProtectedGeminiHandler(handleExtractCatalogProducts);

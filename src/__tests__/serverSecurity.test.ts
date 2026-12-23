@@ -13,6 +13,7 @@ import {
 import {
   getExtractionSystemPrompt,
   buildCompatibleGenerationConfig,
+  AVAILABLE_GEMINI_MODELS,
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
 } from '../utils/aiExtractionPrompt';
@@ -22,6 +23,7 @@ import {
   handleQuickAssist,
   handleExtractCatalogProducts,
   handleHealthCheck,
+  resolveFirebaseProjectId,
   resolveGeminiApiKey,
   parseJsonBody,
   retryWithBackoffAndFallback,
@@ -478,6 +480,23 @@ async function runAllTests() {
       (err: any) => err?.name === 'AbortError'
     );
     assert.equal(calls, 1, 'Cascade should stop immediately after client abort without trying fallback models');
+  });
+
+  await test('Track U15D-Hotfix: deprecated gemini-4-argon removed from cascades/options and resolveFirebaseProjectId reads config safely', () => {
+    assert.equal(DEEP_MODEL_CASCADE[0], 'gemini-4-hydrogen');
+    assert.deepEqual(DEEP_MODEL_CASCADE, [
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-2.5-flash',
+    ]);
+    assert.equal(DEEP_MODEL_CASCADE.includes('gemini-4-argon'), false);
+    assert.equal(
+      AVAILABLE_GEMINI_MODELS.some((m) => m.id === 'gemini-4-argon'),
+      false
+    );
+    assert.equal(resolveFirebaseProjectId({ FIREBASE_PROJECT_ID: 'custom-env-proj' }), 'custom-env-proj');
+    assert.ok(resolveFirebaseProjectId({}).length > 0, 'Should resolve projectId safely from firebase-applet-config.json');
   });
 
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);

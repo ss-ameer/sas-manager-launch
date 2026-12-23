@@ -222,7 +222,6 @@ export const AVAILABLE_GEMINI_MODELS = [
   { id: 'auto', label: '⚡ Auto-Cascade (4 Hydrogen → 3.8 Flash → 3.6 Flash)' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast Frontier Default — Free & Paid)' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (High-Speed Agentic & BOQ — Free & Paid)' },
-  { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Deep Frontier Reasoning — Paid Tier)' },
   { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Balanced Multimodal — Replaces 3.5 Flash)' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra-Fast High-Throughput)' },
   { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Legacy Stable Fallback)' },
@@ -237,10 +236,10 @@ export const DEFAULT_MODEL_CASCADE = [
 ];
 
 export const DEEP_MODEL_CASCADE = [
-  'gemini-4-argon',
   'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
+  'gemini-2.5-flash',
 ];
 
 export function isModernFrontierGeminiModel(modelName: string): boolean {
