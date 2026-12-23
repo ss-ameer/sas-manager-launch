@@ -46,7 +46,8 @@ import {
 import { isTechnicalSectionHeaderLine } from '../../utils/compositeBomUtils';
 import {
   resolveSubComponentDisplayQty,
-  formatSubComponentQty
+  formatSubComponentQty,
+  resolveIsItemizedCompositeSet
 } from '../../utils/subComponentQty';
 import {
   buildInlineLineItemFieldKey,
@@ -13555,37 +13556,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                             : 0;
                         const hasCompositeSubRows =
                           Array.isArray(item.sub_components) && item.sub_components.length > 0;
-                        const parentQtyForSubs = Math.max(1, Number(item.quantity) || 1);
-                        const isAutoScaleSubsEnabled = Boolean(item.scale_sub_components_with_parent);
-                        const subComponentsPriceSum = hasCompositeSubRows
-                          ? item.sub_components!.reduce((sum, sc) => {
-                              if (sc.is_included_accessory) return sum;
-                              if (isAutoScaleSubsEnabled) {
-                                const resolvedSubQty = resolveSubComponentDisplayQty(
-                                  sc,
-                                  parentQtyForSubs,
-                                  true
-                                );
-                                return sum + resolvedSubQty.effectiveQty * (Number(sc.unit_price) || 0);
-                              }
-                              const scTotal =
-                                sc.total_price !== undefined && sc.total_price !== null
-                                  ? Number(sc.total_price) || 0
-                                  : (Number(sc.quantity) || 0) * (Number(sc.unit_price) || 0);
-                              return sum + scTotal;
-                            }, 0)
-                          : 0;
-                        const parentUnitPriceNum = Number(item.unit_price) || 0;
-                        const parentTotalPriceNum = parentUnitPriceNum * parentQtyForSubs;
-                        const isItemizedSet =
-                          hasCompositeSubRows &&
-                          (item.package_pricing_mode === 'itemized' ||
-                            (item.package_pricing_mode !== 'lump_sum' &&
-                              subComponentsPriceSum > 0 &&
-                              (parentUnitPriceNum === 0 ||
-                                Math.abs(parentUnitPriceNum - subComponentsPriceSum) <= 0.05 ||
-                                (isAutoScaleSubsEnabled &&
-                                  Math.abs(parentTotalPriceNum - subComponentsPriceSum) <= 0.05))));
+                        const { isItemizedSet } = resolveIsItemizedCompositeSet(item);
                         const isSetContinuation = Boolean(item.isCompositeContinuation);
                         const itemEffLayout = resolveItemEffectiveLayout(item);
                         const hasAnyItemImage = Boolean(item.image_url || item.secondary_image_url);

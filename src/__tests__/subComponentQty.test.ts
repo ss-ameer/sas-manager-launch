@@ -10,6 +10,8 @@ import {
   formatSubComponentQty,
   resolveSubComponentDeliveryQuantities,
   resolveSubComponentStockQty,
+  resolveIsItemizedCompositeSet,
+  resolveDefaultCompositePricingMode,
 } from '../utils/subComponentQty';
 import { recalculateCompositeItemTotals } from '../utils/compositeBomUtils';
 import { LineItemComponent } from '../types';
@@ -251,6 +253,150 @@ it('resolves stock reservation quantities for fixed vs per-unit vs legacy BOM su
     resolveSubComponentStockQty({ quantity: 0.1, qty_mode: 'per_unit' }, 3),
     0.3,
     'clean decimal rounding 0.1x3=0.3'
+  );
+});
+
+// 10. Track U15A: Smart "Itemized Below" rendering rule
+it('Track U15A: returns isItemizedSet=false when parent unit_price > 0 and all sub-items are zero-priced/Included (even with package_pricing_mode=itemized)', () => {
+  const includedSubs: LineItemComponent[] = [
+    {
+      id: 'inc_1',
+      item_name: 'Top and bottom distribution system',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 0,
+      total_price: 0,
+      is_included_accessory: true,
+    },
+    {
+      id: 'inc_2',
+      item_name: 'Vacuum Breaker',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 0,
+      total_price: 0,
+      is_included_accessory: false,
+    },
+  ];
+
+  // Explicit 'itemized' mode with parent price > 0 and 0-priced subs must NOT hide parent price
+  const resExplicitItemized = resolveIsItemizedCompositeSet({
+    quantity: 2,
+    unit_price: 9800,
+    package_pricing_mode: 'itemized',
+    sub_components: includedSubs,
+  });
+  assertEqual(resExplicitItemized.isItemizedSet, false, 'parent>0 + 0-priced subs + mode=itemized');
+  assertEqual(resExplicitItemized.subComponentsPriceSum, 0, 'subComponentsPriceSum=0');
+
+  // Unset mode with parent price > 0 and 0-priced subs also stays false
+  const resUnset = resolveIsItemizedCompositeSet({
+    quantity: 2,
+    unit_price: 9800,
+    sub_components: includedSubs,
+  });
+  assertEqual(resUnset.isItemizedSet, false, 'parent>0 + 0-priced subs + mode=unset');
+
+  // Zero parent price + explicit 'itemized' mode stays true
+  const resZeroParentItemized = resolveIsItemizedCompositeSet({
+    quantity: 1,
+    unit_price: 0,
+    package_pricing_mode: 'itemized',
+    sub_components: includedSubs,
+  });
+  assertEqual(resZeroParentItemized.isItemizedSet, true, 'parent=0 + mode=itemized');
+});
+
+it('Track U15A: returns isItemizedSet=true for priced sub-items in itemized mode and false in lump_sum mode', () => {
+  const pricedSubs: LineItemComponent[] = [
+    {
+      id: 'p_1',
+      item_name: 'FRP Pressure Vessel',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 4500,
+      total_price: 9000,
+      is_included_accessory: false,
+    },
+    {
+      id: 'p_2',
+      item_name: 'Clack WS3 Control Valve',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 3000,
+      total_price: 6000,
+      is_included_accessory: false,
+    },
+  ];
+
+  const itemized = resolveIsItemizedCompositeSet({
+    quantity: 1,
+    unit_price: 15000,
+    package_pricing_mode: 'itemized',
+    sub_components: pricedSubs,
+  });
+  assertEqual(itemized.isItemizedSet, true, 'priced subs + mode=itemized');
+  assertEqual(itemized.subComponentsPriceSum, 15000, 'subComponentsPriceSum=15000');
+
+  const lumpSum = resolveIsItemizedCompositeSet({
+    quantity: 1,
+    unit_price: 15000,
+    package_pricing_mode: 'lump_sum',
+    sub_components: pricedSubs,
+  });
+  assertEqual(lumpSum.isItemizedSet, false, 'priced subs + mode=lump_sum');
+
+  // Auto-scaled priced subs with unset mode matching parentTotalPriceNum
+  const autoScaledUnset = resolveIsItemizedCompositeSet({
+    quantity: 2,
+    unit_price: 500,
+    scale_sub_components_with_parent: true,
+    sub_components: [
+      {
+        id: 'as_1',
+        item_name: 'Cartridge Set',
+        quantity: 1,
+        unit: 'Set',
+        unit_price: 500,
+        total_price: 500,
+        qty_mode: 'per_unit',
+      },
+    ],
+  });
+  assertEqual(autoScaledUnset.isItemizedSet, true, 'auto-scaled priced subs matching total');
+  assertEqual(autoScaledUnset.subComponentsPriceSum, 1000, 'auto-scaled sum=1000');
+});
+
+it('Track U15A: resolveDefaultCompositePricingMode defaults to lump_sum when all sub-items are zero-priced/Included and itemized when priced', () => {
+  assertEqual(
+    resolveDefaultCompositePricingMode({
+      sub_components: [
+        { id: '1', item_name: 'Accessory', quantity: 2, unit: 'Nos', unit_price: 0, total_price: 0, is_included_accessory: true },
+      ],
+    }),
+    'lump_sum',
+    'unset + included subs -> lump_sum'
+  );
+
+  assertEqual(
+    resolveDefaultCompositePricingMode({
+      sub_components: [
+        { id: '1', item_name: 'Priced Sub', quantity: 1, unit: 'Nos', unit_price: 500, total_price: 500, is_included_accessory: false },
+      ],
+    }),
+    'itemized',
+    'unset + priced sub -> itemized'
+  );
+
+  assertEqual(
+    resolveDefaultCompositePricingMode({
+      package_pricing_mode: 'lump_sum',
+      sub_components: [
+        { id: '1', item_name: 'Priced Sub', quantity: 1, unit: 'Nos', unit_price: 500, total_price: 500, is_included_accessory: false },
+      ],
+    }),
+    'lump_sum',
+    'explicit lump_sum respected'
   );
 });
 

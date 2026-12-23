@@ -147,3 +147,103 @@ export function resolveSubComponentStockQty(
   return resolveSubComponentDisplayQty(sub, safeParent, true).effectiveQty;
 }
 
+export interface ItemizedCompositeSetInput {
+  sub_components?: LineItemComponent[];
+  quantity?: number;
+  unit_price?: number;
+  package_pricing_mode?: 'itemized' | 'lump_sum';
+  scale_sub_components_with_parent?: boolean;
+}
+
+export interface ItemizedCompositeSetResolution {
+  isItemizedSet: boolean;
+  subComponentsPriceSum: number;
+}
+
+/**
+ * Resolves whether a composite line item should render its parent row as
+ * "Itemized Below" / "(N items)" (pricing lives on individual sub-rows) vs.
+ * showing the parent row's own Qty, UOM, Unit Price, and Line Total.
+ *
+ * Track U15A invariant:
+ * - Whenever `parentUnitPriceNum > 0` and `subComponentsPriceSum <= 0` (all
+ *   sub-items are zero-priced / `is_included_accessory`), `isItemizedSet` MUST
+ *   be `false` so the parent row's real commercial pricing is never hidden.
+ * - Activates ONLY when sub-components carry individual pricing
+ *   (`subComponentsPriceSum > 0`) OR when `parentUnitPriceNum === 0` and
+ *   `package_pricing_mode === 'itemized'`.
+ */
+export function resolveIsItemizedCompositeSet(
+  item: ItemizedCompositeSetInput
+): ItemizedCompositeSetResolution {
+  const hasCompositeSubRows =
+    Array.isArray(item?.sub_components) && item.sub_components.length > 0;
+  if (!hasCompositeSubRows) {
+    return { isItemizedSet: false, subComponentsPriceSum: 0 };
+  }
+
+  const parentQtyForSubs = Math.max(1, Number(item.quantity) || 1);
+  const isAutoScaleSubsEnabled = Boolean(item.scale_sub_components_with_parent);
+  const subComponentsPriceSum = item.sub_components!.reduce((sum, sc) => {
+    if (sc.is_included_accessory) return sum;
+    if (isAutoScaleSubsEnabled) {
+      const resolvedSubQty = resolveSubComponentDisplayQty(sc, parentQtyForSubs, true);
+      return sum + resolvedSubQty.effectiveQty * (Number(sc.unit_price) || 0);
+    }
+    const scTotal =
+      sc.total_price !== undefined && sc.total_price !== null
+        ? Number(sc.total_price) || 0
+        : (Number(sc.quantity) || 0) * (Number(sc.unit_price) || 0);
+    return sum + scTotal;
+  }, 0);
+
+  const parentUnitPriceNum = Number(item.unit_price) || 0;
+  const parentTotalPriceNum = parentUnitPriceNum * parentQtyForSubs;
+
+  if (item.package_pricing_mode === 'lump_sum') {
+    return { isItemizedSet: false, subComponentsPriceSum };
+  }
+
+  if (parentUnitPriceNum > 0 && subComponentsPriceSum <= 0) {
+    return { isItemizedSet: false, subComponentsPriceSum };
+  }
+
+  if (item.package_pricing_mode === 'itemized') {
+    return {
+      isItemizedSet: subComponentsPriceSum > 0 || parentUnitPriceNum === 0,
+      subComponentsPriceSum,
+    };
+  }
+
+  const isLegacyMatchedItemized =
+    subComponentsPriceSum > 0 &&
+    (parentUnitPriceNum === 0 ||
+      Math.abs(parentUnitPriceNum - subComponentsPriceSum) <= 0.05 ||
+      (isAutoScaleSubsEnabled && Math.abs(parentTotalPriceNum - subComponentsPriceSum) <= 0.05));
+
+  return {
+    isItemizedSet: isLegacyMatchedItemized,
+    subComponentsPriceSum,
+  };
+}
+
+/**
+ * Resolves the default `package_pricing_mode` for composite editors when an item
+ * does not explicitly specify one: defaults to `'lump_sum'` when all sub-items
+ * are zero-priced / included accessories, and `'itemized'` when priced sub-items exist.
+ */
+export function resolveDefaultCompositePricingMode(
+  item: Pick<ItemizedCompositeSetInput, 'package_pricing_mode' | 'sub_components'>
+): 'itemized' | 'lump_sum' {
+  if (item?.package_pricing_mode === 'itemized' || item?.package_pricing_mode === 'lump_sum') {
+    return item.package_pricing_mode;
+  }
+  const hasPricedSubItems =
+    Array.isArray(item?.sub_components) &&
+    item.sub_components.some(
+      (sc) => !sc.is_included_accessory && (Number(sc.unit_price) || 0) > 0
+    );
+  return hasPricedSubItems ? 'itemized' : 'lump_sum';
+}
+
+

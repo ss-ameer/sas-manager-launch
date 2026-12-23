@@ -223,6 +223,11 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
     ESCAPE_PRIORITY_NESTED_MODAL
   );
 
+  // Preview computed display name in real-time (kept above early return for Rules of Hooks)
+  const preview = useMemo(() => {
+    return sanitizeCompanyNameAndSuffix(canonicalName, legalSuffix);
+  }, [canonicalName, legalSuffix]);
+
   if (!isOpen) return null;
 
   const currentWorkspaceId = activeWorkspace?.id || 'unassigned';
@@ -412,11 +417,6 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
       setIsSubmitting(false);
     }
   };
-
-  // Preview computed display name in real-time
-  const preview = useMemo(() => {
-    return sanitizeCompanyNameAndSuffix(canonicalName, legalSuffix);
-  }, [canonicalName, legalSuffix]);
 
   if (typeof document === 'undefined') return null;
 

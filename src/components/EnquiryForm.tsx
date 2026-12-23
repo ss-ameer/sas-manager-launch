@@ -124,6 +124,7 @@ import SaveToCatalogModal, {
 } from './SaveToCatalogModal';
 import { useEnquiryDisclosureState } from '../hooks/useEnquiryDisclosureState';
 import { EnquiryMetadataSummaryBar } from './enquiry/EnquiryMetadataSummaryBar';
+import { resolveDefaultCompositePricingMode } from '../utils/subComponentQty';
 
 interface LineItemTier3BMediaGridProps {
   index: number;
@@ -9441,7 +9442,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                 item={item}
                                 isCompositeSet={true}
                                 subComponents={item.sub_components || []}
-                                packagePricingMode={item.package_pricing_mode || 'itemized'}
+                                packagePricingMode={resolveDefaultCompositePricingMode(item)}
                                 scaleSubComponentsWithParent={Boolean(item.scale_sub_components_with_parent)}
                                 optionScopeNotes={item.option_scope_notes || ''}
                                 parentQuantity={item.quantity || 1}
