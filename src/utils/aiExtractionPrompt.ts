@@ -219,32 +219,29 @@ Extract the details accurately into the requested JSON format.${salespersonExclu
 };
 
 export const AVAILABLE_GEMINI_MODELS = [
-  { id: 'auto', label: '⚡ Auto-Cascade (4 Hydrogen → 3.8 Flash → 3.6 Flash)' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Fast Frontier Default — Free & Paid)' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (High-Speed Agentic & BOQ — Free & Paid)' },
-  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Balanced Multimodal — Replaces 3.5 Flash)' },
+  { id: 'auto', label: '⚡ Auto-Cascade (Helium → 4 Hydrogen → 3.5 Flash-Lite)' },
+  { id: 'gemini-helium', label: 'Gemini Helium (Fast Frontier Default — Free & Paid)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Deep Frontier Reasoning — Free & Paid)' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra-Fast High-Throughput)' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Legacy Stable Fallback)' },
 ];
 
 export const DEFAULT_MODEL_CASCADE = [
+  'gemini-helium',
   'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
 ];
 
 export const DEEP_MODEL_CASCADE = [
   'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-2.5-flash',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
 ];
 
 export function isModernFrontierGeminiModel(modelName: string): boolean {
   const m = String(modelName || '').toLowerCase().trim();
   return (
+    m === 'gemini-helium' ||
+    m.startsWith('gemini-helium-') ||
     m.startsWith('gemini-4-') ||
     m.startsWith('gemini-3.8-') ||
     m.startsWith('gemini-3.6-') ||
@@ -254,14 +251,22 @@ export function isModernFrontierGeminiModel(modelName: string): boolean {
 
 export function buildCompatibleGenerationConfig(
   modelName: string,
-  _scanMode: 'fast' | 'deep' = 'fast'
+  scanMode: 'fast' | 'deep' = 'fast'
 ): Record<string, any> {
-  if (isModernFrontierGeminiModel(modelName)) {
-    // Do NOT pass deprecated temperature, topP, topK, or thinkingLevel: 'minimal' to 3.5+, 3.6+, 3.8+, or 4.x models
-    return {
+  const m = String(modelName || '').toLowerCase().trim();
+  if (isModernFrontierGeminiModel(m)) {
+    // Do NOT pass deprecated temperature, topP, topK, or thinkingBudget to Gemini 4 / Helium / 3.5+ models.
+    // Use bounded thinkingLevel on Helium & 4-Hydrogen so reasoning stays fast and leaves full budget for JSON output.
+    const config: Record<string, any> = {
       responseMimeType: 'application/json',
       maxOutputTokens: 65536,
     };
+    if (m === 'gemini-helium' || m.startsWith('gemini-helium-') || m.startsWith('gemini-4-')) {
+      config.thinkingConfig = {
+        thinkingLevel: scanMode === 'deep' ? 'MEDIUM' : 'LOW',
+      };
+    }
+    return config;
   }
   return {
     temperature: 0.1,

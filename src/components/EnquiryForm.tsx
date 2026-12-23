@@ -10630,7 +10630,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                 ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-2xs'
                                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                             }`}
-                            title="Fast Scan (Gemini 4 Hydrogen → 3.8 Flash — best for 1-3 page quotes & RFQs)"
+                            title="Fast Scan (Gemini Helium → 4 Hydrogen → 3.5 Flash-Lite — best for 1-3 page quotes & RFQs)"
                           >
                             ⚡ Fast Scan
                           </button>
@@ -10642,7 +10642,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                 ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
                                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                             }`}
-                            title="Deep Scan (180s budget, Gemini 4 Hydrogen → 3.8 Flash → 3.6 Flash → 2.5 Flash — best for multi-page BOQs & complex tables)"
+                            title="Deep Scan (180s budget, Gemini 4 Hydrogen → Helium → 3.5 Flash-Lite — best for multi-page BOQs & complex tables)"
                           >
                             🔍 Deep Scan (180s)
                           </button>

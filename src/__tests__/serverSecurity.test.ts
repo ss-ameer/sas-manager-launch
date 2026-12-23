@@ -32,6 +32,7 @@ import vercelExtractEnquiry from '../../api/gemini/extract-enquiry';
 import vercelQuickAssist from '../../api/gemini/quick-assist';
 import vercelExtractCatalogProducts from '../../api/gemini/extract-catalog-products';
 import vercelHealthCheck from '../../api/gemini/health-check';
+import { parseAndRepairGeminiJson } from '../utils/aiJsonRepair';
 
 let passed = 0;
 let failed = 0;
@@ -364,14 +365,22 @@ async function runAllTests() {
     assert.ok(prompt.includes('lead_time_note'));
     assert.ok(prompt.includes('Nitin Srivastava'));
 
-    const modernCfg = buildCompatibleGenerationConfig('gemini-4-hydrogen', 'fast');
+    const heliumCfg = buildCompatibleGenerationConfig('gemini-helium', 'fast');
+    assert.equal(heliumCfg.maxOutputTokens, 65536);
+    assert.equal(heliumCfg.responseMimeType, 'application/json');
+    assert.equal('temperature' in heliumCfg, false);
+    assert.equal(heliumCfg.thinkingConfig?.thinkingLevel, 'LOW');
+
+    const modernCfg = buildCompatibleGenerationConfig('gemini-4-hydrogen', 'deep');
     assert.equal(modernCfg.maxOutputTokens, 65536);
     assert.equal(modernCfg.responseMimeType, 'application/json');
     assert.equal('temperature' in modernCfg, false);
+    assert.equal(modernCfg.thinkingConfig?.thinkingLevel, 'MEDIUM');
 
-    const legacyCfg = buildCompatibleGenerationConfig('gemini-2.5-flash', 'fast');
-    assert.equal(legacyCfg.maxOutputTokens, 65536);
-    assert.equal(legacyCfg.temperature, 0.1);
+    const liteCfg = buildCompatibleGenerationConfig('gemini-3.5-flash-lite', 'fast');
+    assert.equal(liteCfg.maxOutputTokens, 65536);
+    assert.equal('temperature' in liteCfg, false);
+    assert.equal('thinkingConfig' in liteCfg, false);
 
     assert.ok(DEFAULT_MODEL_CASCADE.length >= 3);
     assert.ok(DEEP_MODEL_CASCADE.length >= 3);
@@ -472,7 +481,7 @@ async function runAllTests() {
             err.status = 503;
             throw err;
           },
-          ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-flash'],
+          ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
           3,
           10,
           () => aborted
@@ -482,21 +491,75 @@ async function runAllTests() {
     assert.equal(calls, 1, 'Cascade should stop immediately after client abort without trying fallback models');
   });
 
-  await test('Track U15D-Hotfix: deprecated gemini-4-argon removed from cascades/options and resolveFirebaseProjectId reads config safely', () => {
-    assert.equal(DEEP_MODEL_CASCADE[0], 'gemini-4-hydrogen');
+  await test('Active Gemini cascades exclude retired models (gemini-4-argon, gemini-2.5-flash, gemini-3.8/3.6) and resolveFirebaseProjectId reads config safely', () => {
+    assert.deepEqual(DEFAULT_MODEL_CASCADE, [
+      'gemini-helium',
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+    ]);
     assert.deepEqual(DEEP_MODEL_CASCADE, [
       'gemini-4-hydrogen',
-      'gemini-3.8-flash',
-      'gemini-3.6-flash',
-      'gemini-2.5-flash',
+      'gemini-helium',
+      'gemini-3.5-flash-lite',
     ]);
-    assert.equal(DEEP_MODEL_CASCADE.includes('gemini-4-argon'), false);
-    assert.equal(
-      AVAILABLE_GEMINI_MODELS.some((m) => m.id === 'gemini-4-argon'),
-      false
-    );
+    for (const retired of ['gemini-4-argon', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.6-flash']) {
+      assert.equal(DEFAULT_MODEL_CASCADE.includes(retired), false);
+      assert.equal(DEEP_MODEL_CASCADE.includes(retired), false);
+      assert.equal(
+        AVAILABLE_GEMINI_MODELS.some((m) => m.id === retired),
+        false
+      );
+    }
     assert.equal(resolveFirebaseProjectId({ FIREBASE_PROJECT_ID: 'custom-env-proj' }), 'custom-env-proj');
     assert.ok(resolveFirebaseProjectId({}).length > 0, 'Should resolve projectId safely from firebase-applet-config.json');
+  });
+
+  await test('parseAndRepairGeminiJson recovers unterminated strings, unescaped newlines, and truncated arrays cleanly', () => {
+    // 1. Valid JSON fast path
+    const clean = parseAndRepairGeminiJson('{"company_name":"ACME","line_items":[{"item_name":"Pump","quantity":2}]}');
+    assert.equal(clean.repaired, false);
+    assert.equal(clean.data.company_name, 'ACME');
+
+    // 2. Truncated mid-string (exact failure mode: Unterminated string in JSON)
+    const truncatedMidString =
+      '```json\n{"company_name":"Veolia","line_items":[{"item_name":"MMF Tank","quantity":2},{"item_name":"Booster Pump","description":"Stainless steel 316L vertical multistage';
+    const repaired1 = parseAndRepairGeminiJson(truncatedMidString);
+    assert.equal(repaired1.repaired, true);
+    assert.equal(repaired1.data.company_name, 'Veolia');
+    assert.equal(repaired1.data.line_items.length, 2);
+    assert.equal(repaired1.data.line_items[0].item_name, 'MMF Tank');
+    assert.equal(repaired1.data.line_items[1].item_name, 'Booster Pump');
+
+    // 3. Unescaped literal newline inside a string + trailing comma
+    const unescapedNewline = '{"company_name":"Gulf\nWater","line_items":[{"item_name":"Valve",},]}';
+    const repaired2 = parseAndRepairGeminiJson(unescapedNewline);
+    assert.equal(repaired2.repaired, true);
+    assert.equal(repaired2.data.company_name, 'Gulf\nWater');
+    assert.equal(repaired2.data.line_items[0].item_name, 'Valve');
+
+    // 4. Truncated right after key colon
+    const truncatedAfterColon = '{"company_name":"Hydro","line_items":[{"item_name":"Filter","unit_price":';
+    const repaired3 = parseAndRepairGeminiJson(truncatedAfterColon);
+    assert.equal(repaired3.repaired, true);
+    assert.equal(repaired3.data.line_items[0].item_name, 'Filter');
+  });
+
+  await test('retryWithBackoffAndFallback falls back to next model when primary throws SyntaxError', async () => {
+    const tried: string[] = [];
+    const result = await retryWithBackoffAndFallback(
+      async (modelName) => {
+        tried.push(modelName);
+        if (tried.length === 1) {
+          throw new SyntaxError('Empty JSON response from Gemini');
+        }
+        return { ok: true, modelName };
+      },
+      ['gemini-helium', 'gemini-4-hydrogen'],
+      2,
+      10
+    );
+    assert.deepEqual(tried, ['gemini-helium', 'gemini-4-hydrogen']);
+    assert.equal(result.modelName, 'gemini-4-hydrogen');
   });
 
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);

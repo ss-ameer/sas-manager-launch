@@ -26,6 +26,7 @@ import {
   buildCompatibleGenerationConfig,
 } from "../../src/utils/aiExtractionPrompt.js";
 import { normalizeExtractedLineItems } from "../../src/utils/aiExtractionNormalizer.js";
+import { parseAndRepairGeminiJson } from "../../src/utils/aiJsonRepair.js";
 
 export interface GeminiApiRequest {
   method?: string;
@@ -106,7 +107,17 @@ function loadFirebaseProjectIdFromConfig(): string {
   return cachedConfigProjectId;
 }
 
-const DEPRECATED_GEMINI_MODELS = new Set(["gemini-4-argon"]);
+const DEPRECATED_GEMINI_MODELS = new Set([
+  "gemini-4-argon",
+  "gemini-2.5-flash",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-3.1-flash-lite-preview",
+  "gemini-2.0-flash",
+  "gemini-1.5-flash",
+  "gemini-1.5-pro",
+]);
 
 function sanitizePreferredModel(preferredModel: unknown): string {
   const normalized = typeof preferredModel === "string" ? preferredModel.trim() : "";
@@ -268,7 +279,7 @@ class RequestAbortedError extends Error {
  */
 export async function retryWithBackoffAndFallback<T>(
   fn: (modelName: string) => Promise<T>,
-  modelsPool: string[] = [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"],
+  modelsPool: string[] = [...DEFAULT_MODEL_CASCADE],
   retries = modelsPool.length,
   delayMs = 400,
   isAborted?: () => boolean
@@ -314,8 +325,12 @@ export async function retryWithBackoffAndFallback<T>(
         errMsg.includes("NOT_FOUND") ||
         errMsg.toLowerCase().includes("not found");
 
+      const isMalformedJson =
+        error instanceof SyntaxError || error?.name === "SyntaxError";
+
       const isTransient =
         isNotFound ||
+        isMalformedJson ||
         errMsg.includes("503") ||
         errMsg.includes("429") ||
         errMsg.includes("UNAVAILABLE") ||
@@ -328,14 +343,17 @@ export async function retryWithBackoffAndFallback<T>(
       }
 
       const nextModel = modelsPool[attempt % modelsPool.length];
+      const waitMs = isNotFound || isMalformedJson ? Math.min(delayMs, 100) : delayMs;
       console.warn(
-        `[retryWithBackoff] Recoverable error on "${currentModel}" (attempt ${attempt}/${retries}). Switching to fallback model "${nextModel}" and retrying in ${delayMs}ms... Error: ${errMsg}`
+        `[retryWithBackoff] Recoverable error on "${currentModel}" (attempt ${attempt}/${retries}). Switching to fallback model "${nextModel}" and retrying in ${waitMs}ms... Error: ${errMsg}`
       );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
       if (isAborted?.()) {
         throw new RequestAbortedError();
       }
-      delayMs *= 2;
+      if (!isNotFound && !isMalformedJson) {
+        delayMs *= 2;
+      }
     }
   }
 }
@@ -558,7 +576,7 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     const defaultCascade =
       normalizedScanMode === "deep"
         ? [...DEEP_MODEL_CASCADE]
-        : [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
+        : [...DEFAULT_MODEL_CASCADE];
     const modelsPool = Array.from(
       new Set(
         safePreferredModel !== "auto"
@@ -572,12 +590,13 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     );
     const apiCallStart = Date.now();
     let usedModel = modelsPool[0];
+    let jsonRepaired = false;
 
-    const response = await retryWithBackoffAndFallback(
-      (modelName) => {
+    const parsedData = await retryWithBackoffAndFallback(
+      async (modelName) => {
         usedModel = modelName;
         const generationConfig = buildCompatibleGenerationConfig(modelName, normalizedScanMode);
-        return ai.models.generateContent({
+        const response = await ai.models.generateContent({
           model: modelName,
           contents: [
             filePart,
@@ -590,6 +609,10 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
             ...generationConfig,
           },
         });
+        const rawText = (response.text || "").trim();
+        const parsed = parseAndRepairGeminiJson<Record<string, any>>(rawText);
+        jsonRepaired = parsed.repaired;
+        return parsed.data;
       },
       modelsPool,
       modelsPool.length,
@@ -602,20 +625,16 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     }
 
     geminiApiTime = Date.now() - apiCallStart;
+    if (jsonRepaired) {
+      console.warn(
+        `[5/5] Repaired truncated/malformed JSON returned by "${usedModel}" so extracted fields were preserved.`
+      );
+    }
     console.log(
       `[5/5] Gemini API call completed successfully in ${geminiApiTime}ms (model: ${usedModel}).`
     );
 
     const parseStart = Date.now();
-    const rawText = (response.text || "{}").trim();
-    let parsedData: any = {};
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      const stripped = rawText.replace(/^```json\n?/i, "").replace(/\n?```$/i, "").trim();
-      parsedData = JSON.parse(stripped);
-    }
-
     if (parsedData && typeof parsedData === "object" && Array.isArray(parsedData.line_items)) {
       parsedData.line_items = normalizeExtractedLineItems(parsedData.line_items, {
         globalDeliveryPeriod: parsedData.delivery_period,
@@ -799,16 +818,21 @@ Rules for the message:
       return res.status(400).json({ error: "Invalid action specified." });
     }
 
-    const defaultPool = [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
+    const defaultPool = [...DEFAULT_MODEL_CASCADE];
     const response = await retryWithBackoffAndFallback(
-      (modelName) =>
-        ai.models.generateContent({
+      (modelName) => {
+        const config: Record<string, any> = {
+          maxOutputTokens: 2048,
+        };
+        if (modelName === "gemini-helium" || modelName.startsWith("gemini-4-")) {
+          config.thinkingConfig = { thinkingLevel: "LOW" };
+        }
+        return ai.models.generateContent({
           model: modelName,
           contents: prompt,
-          config: {
-            maxOutputTokens: 1024,
-          },
-        }),
+          config,
+        });
+      },
       defaultPool,
       defaultPool.length,
       400,
@@ -918,7 +942,7 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
     const defaultCascade =
       normalizedScanMode === "deep"
         ? [...DEEP_MODEL_CASCADE]
-        : [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
+        : [...DEFAULT_MODEL_CASCADE];
 
     const modelsPool = Array.from(
       new Set(
@@ -929,11 +953,11 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
     );
 
     let usedModel = modelsPool[0];
-    const response = await retryWithBackoffAndFallback(
+    const parsedData = await retryWithBackoffAndFallback(
       async (modelName) => {
         usedModel = modelName;
         const generationConfig = buildCompatibleGenerationConfig(modelName, normalizedScanMode);
-        return ai.models.generateContent({
+        const response = await ai.models.generateContent({
           model: modelName,
           contents: [
             filePart,
@@ -946,6 +970,14 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
             ...generationConfig,
           },
         });
+        const rawText = (response.text || "").trim();
+        const parsed = parseAndRepairGeminiJson<Record<string, any>>(rawText);
+        if (parsed.repaired) {
+          console.warn(
+            `[extract-catalog-products] Repaired truncated/malformed JSON returned by "${modelName}".`
+          );
+        }
+        return parsed.data;
       },
       modelsPool,
       modelsPool.length,
@@ -954,15 +986,6 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
     );
 
     if (abortTracker.isAborted()) return;
-
-    const rawText = (response.text || "{}").trim();
-    let parsedData: any = {};
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      const stripped = rawText.replace(/^```json\n?/i, "").replace(/\n?```$/i, "").trim();
-      parsedData = JSON.parse(stripped);
-    }
 
     return res.json({
       ...parsedData,
@@ -1015,25 +1038,24 @@ export const handleHealthCheck: GeminiRouteHandler = async (req, res) => {
       });
     }
 
-    const healthModelsPool = Array.from(
-      new Set([
-        ...DEFAULT_MODEL_CASCADE,
-        "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-2.5-flash",
-      ])
-    );
+    const healthModelsPool = Array.from(new Set([...DEFAULT_MODEL_CASCADE]));
 
     let connectedModel = healthModelsPool[0];
     const response = await retryWithBackoffAndFallback(
       (modelName) => {
         connectedModel = modelName;
+        const config: Record<string, any> = {
+          maxOutputTokens: 256,
+        };
+        if (modelName === "gemini-helium") {
+          config.thinkingConfig = { thinkingLevel: "MINIMAL" };
+        } else if (modelName.startsWith("gemini-4-")) {
+          config.thinkingConfig = { thinkingLevel: "LOW" };
+        }
         return ai.models.generateContent({
           model: modelName,
           contents: "PING_API_KEY_HEALTH_TEST. Just reply 'OK'.",
-          config: {
-            maxOutputTokens: 16,
-          },
+          config,
         });
       },
       healthModelsPool,
