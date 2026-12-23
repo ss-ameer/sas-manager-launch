@@ -512,6 +512,7 @@ export interface LineItem {
   item_option?: string;
   option_designation?: string;
   option_scope_notes?: string;
+  section?: string; // Optional multi-part quotation section/group label (e.g. "550 CMD SWRO")
   is_composite_set?: boolean;
   sub_components?: LineItemComponent[];
   package_pricing_mode?: 'itemized' | 'lump_sum';
@@ -1489,6 +1490,7 @@ export interface QuotationLineItem {
   item_type?: string;
   option_group?: string;
   option_scope_notes?: string;
+  section?: string; // Optional multi-part quotation section/group label (e.g. "550 CMD SWRO")
   is_composite_set?: boolean;
   sub_components?: LineItemComponent[];
   package_pricing_mode?: 'itemized' | 'lump_sum';

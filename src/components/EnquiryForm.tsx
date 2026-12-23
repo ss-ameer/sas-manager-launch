@@ -52,6 +52,7 @@ import {
 import { getUserWorkspaceRole, canEditEnquiry } from '../utils/permissions';
 import CompositePackageEditor from './quotations/CompositePackageEditor';
 import { cloneLineItemToNextOption, recalculateCompositeItemTotals, formatSlashSeparatedDescription } from '../utils/compositeBomUtils';
+import { resolveLineItemSectionLabel } from '../utils/quotationEngine';
 import { ImageLightboxModal } from './common/ImageLightboxModal';
 import {
   FileText,
@@ -5392,6 +5393,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         specifications: updatedSpecs,
         option: optDes,
         option_designation: optDes,
+        section: typeof item.section === 'string' && item.section.trim() ? item.section.trim() : undefined,
         attributes: cleanAttr,
       };
     });
@@ -5758,6 +5760,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                     ? resolvedOpt
                     : undefined,
                 option_scope_notes: li.option_scope_notes ?? existingQuoteItem?.option_scope_notes,
+                section:
+                  (typeof li.section === 'string' && li.section.trim() ? li.section.trim() : undefined) ??
+                  existingQuoteItem?.section,
                 is_optional: resolvedIsOptional,
                 is_composite_set: li.is_composite_set ?? existingQuoteItem?.is_composite_set,
                 sub_components: mergeFreshSubComponentsIntoStudioSubs(
@@ -8607,6 +8612,17 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                     <option key={type} value={type} />
                   ))}
                 </datalist>
+                <datalist id="enquiry-line-section-suggestions">
+                  {Array.from(
+                    new Set(
+                      lineItems
+                        .map((li) => resolveLineItemSectionLabel(li))
+                        .filter((lbl): lbl is string => Boolean(lbl))
+                    )
+                  ).map((secLabel) => (
+                    <option key={secLabel} value={secLabel} />
+                  ))}
+                </datalist>
 
                 {lineItems.map((item, index) => {
                   const isDiscountItem =
@@ -9052,9 +9068,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                               </div>
                             </div>
 
-                            {/* 4. Row 2 — Core Identity & Delivery Strip (Always Visible, Fixed 4-Column Grid) */}
-                            {!isDiscountItem && (
-                              <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
+                            {/* 4. Row 2 — Core Identity, Delivery & Optional Part / Section Strip */}
+                            {!isDiscountItem ? (
+                              <div className="grid grid-cols-2 xl:grid-cols-5 gap-2.5">
                                 {!isServiceOrFee && (
                                   <>
                                     <div className="min-w-0">
@@ -9109,6 +9125,36 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                     placeholder={isServiceChargeItem ? 'e.g. 1–2 Days' : 'Ex-Stock / 2-3 Wks'}
                                     value={item.lead_time_note ?? ''}
                                     onChange={(e) => handleLineItemChange(index, 'lead_time_note', e.target.value)}
+                                    className="w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 rounded-lg py-1.5 px-2.5 text-xs text-slate-900 dark:text-white focus:outline-none"
+                                  />
+                                </div>
+
+                                <div className="min-w-0">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 truncate">
+                                    Part / Section
+                                  </label>
+                                  <input
+                                    type="text"
+                                    list="enquiry-line-section-suggestions"
+                                    placeholder="Optional (e.g. 550 CMD SWRO)"
+                                    value={item.section ?? ''}
+                                    onChange={(e) => handleLineItemChange(index, 'section', e.target.value)}
+                                    className="w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 rounded-lg py-1.5 px-2.5 text-xs text-slate-900 dark:text-white focus:outline-none"
+                                  />
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 xl:grid-cols-5 gap-2.5">
+                                <div className="min-w-0 col-span-2 xl:col-span-2">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 truncate">
+                                    Part / Section
+                                  </label>
+                                  <input
+                                    type="text"
+                                    list="enquiry-line-section-suggestions"
+                                    placeholder="Optional (e.g. 550 CMD SWRO)"
+                                    value={item.section ?? ''}
+                                    onChange={(e) => handleLineItemChange(index, 'section', e.target.value)}
                                     className="w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 rounded-lg py-1.5 px-2.5 text-xs text-slate-900 dark:text-white focus:outline-none"
                                   />
                                 </div>

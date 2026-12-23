@@ -63,6 +63,10 @@ import {
   DEFAULT_ALTERNATE_TOTAL_WITH_OPTIONALS_LABEL
 } from '../../utils/optionalTotals';
 import {
+  computeSectionSubtotals,
+  resolveSectionHeaderForItem
+} from '../../utils/quotationEngine';
+import {
   QuotationTokenContext,
   buildQuotationTokenMap,
   resolveQuotationTokens,
@@ -4349,6 +4353,11 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
     [quotation?.line_items, resolvedOptionDisplayMode]
   );
 
+  const multiPartSectionsSummary = React.useMemo(
+    () => computeSectionSubtotals(rawLineItems, resolvedOptionDisplayMode),
+    [rawLineItems, resolvedOptionDisplayMode]
+  );
+
   const hasExplicitLayoutBlocks = Boolean(
     (Array.isArray(layoutBlocks) && layoutBlocks.length > 0) ||
     (Array.isArray(quotation?.layout_blocks) && quotation.layout_blocks.length > 0) ||
@@ -7001,21 +7010,52 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                           if (rowKey === 'subtotal') {
                             if (vis.subtotal === false) return;
                             const isRowBold = rowOpts.subtotal?.isBold || rowOpts.subtotal?.isHighlight;
+                            const showMultiPartSectionRows =
+                              multiPartSectionsSummary.isMultiPart &&
+                              multiPartSectionsSummary.sections.length >= 2;
+                            if (showMultiPartSectionRows) {
+                              multiPartSectionsSummary.sections.forEach((sec, secIdx) => {
+                                const secBorderCls =
+                                  renderedAboveNodes.length === 0 && secIdx === 0 ? '' : rowBorderClass;
+                                renderedAboveNodes.push(
+                                  <div
+                                    key={`section_subtotal_${sec.key}_${secIdx}`}
+                                    className={`flex justify-between py-0.5 ${secBorderCls} text-[var(--block-base)] text-slate-600`}
+                                  >
+                                    <span>{sec.label} Subtotal:</span>
+                                    <span className="font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
+                                      {formatCurrency(sec.subtotal)}
+                                    </span>
+                                  </div>
+                                );
+                              });
+                            }
+                            const defaultSubtotalLabel = showMultiPartSectionRows
+                              ? taxMode === 'taxes_extra' || taxMode === 'vat_excluded_extra'
+                                ? 'Combined Subtotal (Excl. VAT)'
+                                : 'Combined Subtotal'
+                              : 'Subtotal';
                             renderedAboveNodes.push(
                               <div
                                 key="std_subtotal"
-                                className={`flex justify-between py-0.5 ${borderCls} text-[var(--block-base)] ${
+                                className={`flex justify-between py-0.5 ${
+                                  showMultiPartSectionRows
+                                    ? 'border-t border-slate-200 pt-1 mt-0.5'
+                                    : borderCls
+                                } text-[var(--block-base)] ${
                                   rowOpts.subtotal?.isHighlight
                                     ? 'bg-amber-50/80 border border-amber-200/80 px-2 py-1 rounded font-bold text-slate-900'
-                                    : isRowBold
+                                    : isRowBold || showMultiPartSectionRows
                                     ? 'font-bold text-slate-900'
                                     : 'text-slate-600'
                                 }`}
                               >
-                                <span>{(labels.subtotal || 'Subtotal').replace(/:$/, '')}:</span>
+                                <span>{(labels.subtotal || defaultSubtotalLabel).replace(/:$/, '')}:</span>
                                 <span
                                   className={`font-mono tabular-nums ${
-                                    isRowBold ? 'font-extrabold text-slate-950' : 'font-semibold text-slate-800'
+                                    isRowBold || showMultiPartSectionRows
+                                      ? 'font-extrabold text-slate-950'
+                                      : 'font-semibold text-slate-800'
                                   }`}
                                 >
                                   {formatCurrency(displaySubtotal)}
@@ -13575,8 +13615,61 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                           </td>
                         );
 
+                        const previousNonContinuationItem: QuotationLineItem | null = (() => {
+                          if (!multiPartSectionsSummary.isMultiPart || isSetContinuation) return null;
+                          for (let pIdx = idx - 1; pIdx >= 0; pIdx--) {
+                            const cand = group.items[pIdx];
+                            if (cand && !cand.isCompositeContinuation) return cand;
+                          }
+                          if (absoluteItemIdx > 0) {
+                            for (let rIdx = absoluteItemIdx - 1; rIdx >= 0; rIdx--) {
+                              const cand = rawLineItems[rIdx];
+                              if (!cand || cand.isCompositeContinuation) continue;
+                              if (shouldSplitByOptionTables) {
+                                const opt = String(cand.option || cand.option_group || '').trim();
+                                const key = /^option\s*[a-z0-9]/i.test(opt) ? opt.toLowerCase() : 'baseline';
+                                if (key !== normGroupKey) continue;
+                              }
+                              return cand;
+                            }
+                          }
+                          return null;
+                        })();
+                        const sectionHeaderInfo = resolveSectionHeaderForItem(
+                          item,
+                          previousNonContinuationItem,
+                          multiPartSectionsSummary
+                        );
+
                         return (
                           <React.Fragment key={`${item.id || itemNumber}_${item.subComponentStartIndex || 0}`}>
+                            {sectionHeaderInfo && (
+                              <tr
+                                className="break-inside-avoid break-after-avoid border-y border-slate-200/90"
+                                style={{
+                                  backgroundColor: themePalette.tintBg,
+                                  borderTopColor: themePalette.primaryHex,
+                                  breakInside: 'avoid',
+                                  pageBreakInside: 'avoid',
+                                  breakAfter: 'avoid',
+                                  pageBreakAfter: 'avoid'
+                                }}
+                              >
+                                <td
+                                  colSpan={tableColLayout.activeColumnCount}
+                                  className="px-3 py-1.5 font-extrabold uppercase tracking-wider text-left"
+                                  style={{ color: themePalette.textAccent }}
+                                >
+                                  <span className={`${tableHeadingSize} inline-flex items-center gap-2`}>
+                                    <span>
+                                      {sectionHeaderInfo.partNumber > 0
+                                        ? `PART ${sectionHeaderInfo.partNumber}: ${sectionHeaderInfo.label}`
+                                        : sectionHeaderInfo.label}
+                                    </span>
+                                  </span>
+                                </td>
+                              </tr>
+                            )}
                             {isSetContinuation ? (
                               <tr
                                 className="bg-slate-100/90 font-semibold break-inside-avoid"

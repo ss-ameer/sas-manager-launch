@@ -57,6 +57,11 @@ import {
 } from '../components/quotations/QuotationDocument';
 import { QuotationRepository } from '../services/repositories/QuotationRepository';
 import {
+  computeSectionSubtotals,
+  resolveLineItemSectionLabel,
+  resolveSectionHeaderForItem
+} from '../utils/quotationEngine';
+import {
   hasDynamicAtTag,
   sanitizePresetDynamicTemplate,
   resolveQuotationTokens,
@@ -5428,6 +5433,100 @@ describe('27. Fix F10 — Option Badges, Filtered Optional Totals, @tag Scanner 
     );
     expect(resolvedFilename.includes('Standard Legal Profile')).toBe(false);
     expect(resolvedFilename.includes('2891-251126_AVENTURA')).toBe(true);
+  });
+});
+
+describe('Track U16A — Multi-Part Section Grouping & Per-Part Subtotals', () => {
+  it('returns inactive multi-part mode for untagged items or single-section quotations', () => {
+    const untagged = [
+      { item_name: 'Feed Pump', description: 'SS316 Pump', quantity: 2, unit_price: 4500, total_price: 9000 },
+      { item_name: 'Pressure Vessel', description: 'FRP 8" 3-element', quantity: 4, unit_price: 2100, total_price: 8400 }
+    ];
+    const untaggedSummary = computeSectionSubtotals(untagged);
+    expect(untaggedSummary.isMultiPart).toBe(false);
+    expect(untaggedSummary.sections.length).toBe(0);
+    expect(untaggedSummary.combinedSubtotal).toBe(17400);
+
+    const singleSection = [
+      { section: '550 CMD SWRO', item_name: 'High Pressure Pump', quantity: 1, unit_price: 120000, total_price: 120000 },
+      { section: '550 CMD SWRO', item_name: 'Energy Recovery Device', quantity: 1, unit_price: 85000, total_price: 85000 }
+    ];
+    const singleSummary = computeSectionSubtotals(singleSection);
+    expect(singleSummary.isMultiPart).toBe(false);
+    expect(singleSummary.sections.length).toBe(0);
+    expect(singleSummary.combinedSubtotal).toBe(205000);
+
+    // Header resolver stays completely inert when multi-part mode is inactive
+    expect(resolveSectionHeaderForItem(singleSection[0], null, singleSummary)).toBe(null);
+  });
+
+  it('computes accurate per-part subtotals for explicit item.section values with discounts & optional exclusions', () => {
+    const items = [
+      { section: '550 CMD SWRO', item_name: 'SWRO Main Skid', quantity: 1, unit_price: 220000.33, total_price: 220000.33 },
+      { section: '550 CMD SWRO', item_name: 'SWRO Pretreatment', quantity: 1, unit_price: 35549.67, total_price: 35549.67 },
+      { section: '550 CMD SWRO', item_name: 'Commercial Discount', item_type: 'discount', quantity: 1, unit_price: 5000, total_price: 5000 },
+      { section: '80 CMD BWRO', item_name: 'BWRO Skid Package', quantity: 1, unit_price: 31000.5, total_price: 31000.5 },
+      { section: '80 CMD BWRO', item_name: 'Chemical Dosing Set', quantity: 1, unit_price: 4549.5, total_price: 4549.5 },
+      { section: '80 CMD BWRO', item_name: 'Optional Spare Membranes', quantity: 2, unit_price: 1500, total_price: 3000, is_optional: true }
+    ];
+
+    const summary = computeSectionSubtotals(items);
+    const repoTotals = QuotationRepository.calculateTotals(items, 0, 'taxes_extra', 5);
+
+    expect(summary.isMultiPart).toBe(true);
+    expect(summary.sections.length).toBe(2);
+    expect(summary.sections[0].partNumber).toBe(1);
+    expect(summary.sections[0].label).toBe('550 CMD SWRO');
+    expect(summary.sections[0].subtotal).toBe(250550);
+    expect(summary.sections[1].partNumber).toBe(2);
+    expect(summary.sections[1].label).toBe('80 CMD BWRO');
+    expect(summary.sections[1].subtotal).toBe(35550);
+
+    const sumOfParts =
+      Math.round(summary.sections.reduce((acc, s) => acc + s.subtotal, 0) * 100) / 100;
+    expect(sumOfParts).toBe(repoTotals.subtotal);
+    expect(summary.combinedSubtotal).toBe(repoTotals.subtotal);
+  });
+
+  it('auto-groups leading [550 CMD SWRO] / [80 CMD BWRO] bracket prefixes and sums identically to combined subtotal', () => {
+    const items = [
+      { item_name: '[550 CMD SWRO] High Pressure Pump Assembly', description: 'Duplex SS316L', quantity: 2, unit_price: 75275.1, total_price: 150550.2 },
+      { item_name: 'Containerized Control Panel', description: '[550 CMD SWRO] PLC + HMI SCADA', quantity: 1, unit_price: 99999.8, total_price: 99999.8 },
+      { item_name: '[80 CMD BWRO] Brackish RO Membrane Rack', description: '6x 8040 BW membranes', quantity: 1, unit_price: 25550.45, total_price: 25550.45 },
+      { item_name: '[80 CMD BWRO] CIP Flushing System', description: '500L PE tank + pump', quantity: 1, unit_price: 9999.55, total_price: 9999.55 }
+    ];
+
+    expect(resolveLineItemSectionLabel(items[0])).toBe('550 CMD SWRO');
+    expect(resolveLineItemSectionLabel(items[1])).toBe('550 CMD SWRO');
+    expect(resolveLineItemSectionLabel(items[2])).toBe('80 CMD BWRO');
+
+    const summary = computeSectionSubtotals(items);
+    const repoTotals = QuotationRepository.calculateTotals(items, 0, 'taxes_extra', 5);
+
+    expect(summary.isMultiPart).toBe(true);
+    expect(summary.sections.length).toBe(2);
+    expect(summary.sections[0].label).toBe('550 CMD SWRO');
+    expect(summary.sections[0].subtotal).toBe(250550);
+    expect(summary.sections[1].label).toBe('80 CMD BWRO');
+    expect(summary.sections[1].subtotal).toBe(35550);
+
+    const sumOfParts =
+      Math.round(summary.sections.reduce((acc, s) => acc + s.subtotal, 0) * 100) / 100;
+    expect(sumOfParts).toBe(repoTotals.subtotal);
+    expect(summary.combinedSubtotal).toBe(286100);
+
+    // Header row transitions: emits on first item and on section change, suppresses within same section
+    const hdr0 = resolveSectionHeaderForItem(items[0], null, summary);
+    const hdr1 = resolveSectionHeaderForItem(items[1], items[0], summary);
+    const hdr2 = resolveSectionHeaderForItem(items[2], items[1], summary);
+    const hdr3 = resolveSectionHeaderForItem(items[3], items[2], summary);
+
+    expect(hdr0?.partNumber).toBe(1);
+    expect(hdr0?.label).toBe('550 CMD SWRO');
+    expect(hdr1).toBe(null);
+    expect(hdr2?.partNumber).toBe(2);
+    expect(hdr2?.label).toBe('80 CMD BWRO');
+    expect(hdr3).toBe(null);
   });
 });
 

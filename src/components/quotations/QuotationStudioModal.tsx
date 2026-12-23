@@ -3373,6 +3373,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                   is_composite_set: prevIt?.is_composite_set ?? li.is_composite_set,
                   sub_components: Array.isArray(prevIt?.sub_components) ? prevIt.sub_components : li.sub_components,
                   package_pricing_mode: prevIt?.package_pricing_mode ?? li.package_pricing_mode,
+                  section: prevIt?.section ?? li.section,
                   scale_sub_components_with_parent:
                     prevIt?.scale_sub_components_with_parent ?? li.scale_sub_components_with_parent
                 };
@@ -3595,6 +3596,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
               is_composite_set: li.is_composite_set,
               sub_components: li.sub_components,
               package_pricing_mode: li.package_pricing_mode,
+              section: li.section,
               scale_sub_components_with_parent: li.scale_sub_components_with_parent
             };
           });
@@ -5176,6 +5178,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
             option: optLabel || undefined,
             option_group: optLabel || undefined,
             option_scope_notes: li.option_scope_notes || undefined,
+            section: li.section || undefined,
             is_composite_set: li.is_composite_set,
             sub_components: li.sub_components,
             package_pricing_mode: li.package_pricing_mode,
@@ -6044,6 +6047,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         option: optLabel || undefined,
         option_group: optLabel && optLabel !== 'Default / Included' && optLabel !== 'Baseline / All' ? optLabel : undefined,
         option_scope_notes: li.option_scope_notes || prevIt?.option_scope_notes || undefined,
+        section: li.section || prevIt?.section || undefined,
         is_composite_set: li.is_composite_set ?? prevIt?.is_composite_set,
         sub_components: li.sub_components ?? prevIt?.sub_components,
         package_pricing_mode: li.package_pricing_mode ?? prevIt?.package_pricing_mode,
