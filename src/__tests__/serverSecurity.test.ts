@@ -16,6 +16,20 @@ import {
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
 } from '../utils/aiExtractionPrompt';
+import {
+  createProtectedGeminiHandler,
+  handleExtractEnquiry,
+  handleQuickAssist,
+  handleExtractCatalogProducts,
+  handleHealthCheck,
+  resolveGeminiApiKey,
+  parseJsonBody,
+  retryWithBackoffAndFallback,
+} from '../../api/_lib/geminiHandlers';
+import vercelExtractEnquiry from '../../api/gemini/extract-enquiry';
+import vercelQuickAssist from '../../api/gemini/quick-assist';
+import vercelExtractCatalogProducts from '../../api/gemini/extract-catalog-products';
+import vercelHealthCheck from '../../api/gemini/health-check';
 
 let passed = 0;
 let failed = 0;
@@ -359,6 +373,111 @@ async function runAllTests() {
 
     assert.ok(DEFAULT_MODEL_CASCADE.length >= 3);
     assert.ok(DEEP_MODEL_CASCADE.length >= 3);
+  });
+
+  await test('Track U15D: all 4 shared & Vercel /api/gemini/* handlers reject non-POST with 405 and Allow: POST', async () => {
+    const endpoints = [
+      { name: 'extract-enquiry', fn: vercelExtractEnquiry },
+      { name: 'quick-assist', fn: vercelQuickAssist },
+      { name: 'extract-catalog-products', fn: vercelExtractCatalogProducts },
+      { name: 'health-check', fn: vercelHealthCheck },
+    ];
+
+    for (const ep of endpoints) {
+      const req = { method: 'GET', headers: {} };
+      const res = createMockResponse();
+      await ep.fn(req, res);
+      assert.equal(res.statusCode, 405, `${ep.name} should return 405 for GET`);
+      assert.equal(res.headers['allow'], 'POST', `${ep.name} should set Allow: POST`);
+      assert.ok(String(res.body?.error || '').includes('Not Allowed'));
+    }
+  });
+
+  await test('Track U15D: all 4 protected shared handlers reject unauthenticated POST requests with 401', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const verifyStub = async (token: string, projectId: string) =>
+      verifyFirebaseIdTokenWithCerts(token, projectId, TEST_CERTS, nowSec);
+
+    const handlers = [
+      { name: 'extract-enquiry', fn: handleExtractEnquiry },
+      { name: 'quick-assist', fn: handleQuickAssist },
+      { name: 'extract-catalog-products', fn: handleExtractCatalogProducts },
+      { name: 'health-check', fn: handleHealthCheck },
+    ];
+
+    for (const h of handlers) {
+      const wrapped = createProtectedGeminiHandler(h.fn, {
+        expectedProjectId: TEST_PROJECT_ID,
+        verifyFn: verifyStub,
+      });
+
+      // Missing token
+      const reqMissing = { method: 'POST', headers: {}, body: {} };
+      const resMissing = createMockResponse();
+      await wrapped(reqMissing, resMissing);
+      assert.equal(resMissing.statusCode, 401, `${h.name} should return 401 without Authorization header`);
+      assert.equal(resMissing.body?.isFirebaseAuthError, true);
+
+      // Invalid token
+      const reqBad = {
+        method: 'POST',
+        headers: { authorization: 'Bearer bogus.jwt.token' },
+        body: {},
+      };
+      const resBad = createMockResponse();
+      await wrapped(reqBad, resBad);
+      assert.equal(resBad.statusCode, 401, `${h.name} should return 401 for invalid token`);
+      assert.equal(resBad.body?.isFirebaseAuthError, true);
+    }
+  });
+
+  await test('Track U15D: resolveGeminiApiKey preserves BYOK precedence, GEMINI_API_KEY fallback, and rejects placeholders', () => {
+    assert.equal(resolveGeminiApiKey('AIzaByokKey123', 'AIzaServerEnv456'), 'AIzaByokKey123');
+    assert.equal(resolveGeminiApiKey('   ', 'AIzaServerEnv456'), 'AIzaServerEnv456');
+    assert.equal(resolveGeminiApiKey(undefined, 'AIzaServerEnv456'), 'AIzaServerEnv456');
+    assert.equal(resolveGeminiApiKey(undefined, 'MY_GEMINI_API_KEY'), null);
+    assert.equal(resolveGeminiApiKey('placeholder', 'YOUR_GEMINI_API_KEY'), null);
+    assert.equal(resolveGeminiApiKey('', ''), null);
+  });
+
+  await test('Track U15D: parseJsonBody handles Express object, Vercel JSON string, and Buffer payloads', async () => {
+    const fromObj = await parseJsonBody({ headers: {}, body: { content: 'abc', scanMode: 'fast' } });
+    assert.deepEqual(fromObj, { content: 'abc', scanMode: 'fast' });
+
+    const fromStr = await parseJsonBody({
+      headers: {},
+      body: JSON.stringify({ action: 'summarize_notes', notes: 'test' }),
+    });
+    assert.deepEqual(fromStr, { action: 'summarize_notes', notes: 'test' });
+
+    const fromBuf = await parseJsonBody({
+      headers: {},
+      body: Buffer.from(JSON.stringify({ ok: true }), 'utf8'),
+    });
+    assert.deepEqual(fromBuf, { ok: true });
+  });
+
+  await test('Track U15D: retryWithBackoffAndFallback halts cascade immediately when client aborts', async () => {
+    let calls = 0;
+    let aborted = false;
+    await assert.rejects(
+      () =>
+        retryWithBackoffAndFallback(
+          async () => {
+            calls++;
+            aborted = true;
+            const err: any = new Error('503 UNAVAILABLE');
+            err.status = 503;
+            throw err;
+          },
+          ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-flash'],
+          3,
+          10,
+          () => aborted
+        ),
+      (err: any) => err?.name === 'AbortError'
+    );
+    assert.equal(calls, 1, 'Cascade should stop immediately after client abort without trying fallback models');
   });
 
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
