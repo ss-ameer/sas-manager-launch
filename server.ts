@@ -11,6 +11,7 @@ import {
 } from "./src/utils/serverAuth";
 import {
   getExtractionSystemPrompt,
+  getCatalogExtractionSystemPrompt,
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
   buildCompatibleGenerationConfig,
@@ -61,7 +62,7 @@ async function startServer() {
   // Helper for exponential backoff retries on transient errors with model rotation pool support
   async function retryWithBackoffAndFallback<T>(
     fn: (modelName: string) => Promise<T>,
-    modelsPool = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"],
+    modelsPool = [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"],
     retries = modelsPool.length,
     delayMs = 400
   ): Promise<T> {
@@ -218,11 +219,16 @@ async function startServer() {
       );
 
       const defaultCascade =
-        normalizedScanMode === "deep" ? DEEP_MODEL_CASCADE : DEFAULT_MODEL_CASCADE;
-      const modelsPool =
-        preferredModel && preferredModel !== "auto"
-          ? [preferredModel, ...defaultCascade.filter((m) => m !== preferredModel)]
-          : defaultCascade;
+        normalizedScanMode === "deep"
+          ? [...DEEP_MODEL_CASCADE, "gemini-2.5-flash"]
+          : [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
+      const modelsPool = Array.from(
+        new Set(
+          preferredModel && preferredModel !== "auto"
+            ? [preferredModel, ...defaultCascade.filter((m) => m !== preferredModel)]
+            : defaultCascade
+        )
+      );
 
       console.log(`[4/5] Initiating Track S2 extraction request to Gemini API (primary: ${modelsPool[0]})...`);
       const apiCallStart = Date.now();
@@ -354,9 +360,19 @@ async function startServer() {
         });
       }
 
-      const { action, notes, companyName, contactName, followupDate } = req.body;
+      const {
+        action,
+        notes,
+        companyName,
+        contactName,
+        channel,
+        outcome,
+        purpose,
+        salespersonName,
+        followupDate,
+      } = req.body;
 
-      if (!notes || !notes.trim()) {
+      if (!notes || !String(notes).trim()) {
         return res.status(400).json({ error: "Please enter or dictate some notes first before using AI Assist." });
       }
 
@@ -367,10 +383,11 @@ Analyze and clean up the following raw activity/discussion notes. Format them in
 • Key Points
 • Key Decisions Made
 • Action Items / Next Steps
+${companyName ? `\nCompany: ${companyName}` : ""}${contactName ? `\nContact: ${contactName}` : ""}${channel ? `\nChannel: ${channel}` : ""}${purpose ? `\nPurpose: ${purpose}` : ""}${outcome ? `\nOutcome: ${outcome}` : ""}
 
 Raw Notes:
 """
-${notes.trim()}
+${String(notes).trim()}
 """
 
 Provide ONLY the formatted clean bullet text without any meta-commentary, markdown headers (e.g., do not use '#' symbols or triple backticks), or intro phrases. Keep it direct and professional.`;
@@ -379,10 +396,8 @@ Provide ONLY the formatted clean bullet text without any meta-commentary, markdo
 Generate a friendly, concise, and professional 2-sentence WhatsApp follow-up message to send to the client.
 Context details:
 - Client / Company: ${companyName || "valued partner"}
-${contactName ? `- Contact Person: ${contactName}` : ""}
-- Key Discussion Notes: ${notes.trim()}
-${followupDate ? `- Scheduled Follow-Up Date: ${followupDate}` : ""}
-
+${contactName ? `- Contact Person: ${contactName}\n` : ""}${purpose ? `- Purpose: ${purpose}\n` : ""}${outcome ? `- Outcome: ${outcome}\n` : ""}- Key Discussion Notes: ${String(notes).trim()}
+${followupDate ? `- Scheduled Follow-Up Date: ${followupDate}\n` : ""}${salespersonName ? `- Sender: ${salespersonName}\n` : ""}
 Rules for the message:
 1. Exactly 1 to 2 sentences.
 2. Friendly, polite, professional, and clear.
@@ -398,7 +413,6 @@ Rules for the message:
           model: modelName,
           contents: prompt,
           config: {
-            temperature: 0.2,
             maxOutputTokens: 1024,
           },
         })
@@ -460,72 +474,45 @@ Rules for the message:
         return res.status(400).json({ error: "Missing file or text content to analyze." });
       }
 
+      const normalizedScanMode: "fast" | "deep" = scanMode === "deep" ? "deep" : "fast";
+      const base64Payload =
+        isBase64 && typeof content === "string" && content.includes(",")
+          ? content.split(",")[1]
+          : content;
       const filePart = isBase64
         ? {
             inlineData: {
               mimeType: mimeType || "image/jpeg",
-              data: content,
+              data: base64Payload,
             },
           }
         : {
             text: `Source File: ${fileName || "Pasted_Catalog_Data.txt"}\n\nRaw Content / Specification Table:\n${content}`,
           };
 
-      const categoryListHint =
-        Array.isArray(existingCategories) && existingCategories.length > 0
-          ? `EXISTING WORKSPACE CATEGORIES (PREFER matching one of these exact categories when applicable instead of inventing near-duplicate categories — e.g. do NOT create "Media" if "Filter Media" exists):\n${existingCategories
-              .slice(0, 60)
-              .map((c: string) => `- "${c}"`)
-              .join("\n")}`
-          : "";
-
-      const parentFamiliesHint =
-        Array.isArray(existingParentFamilies) && existingParentFamilies.length > 0
-          ? `\nEXISTING WORKSPACE PARENT PRODUCT FAMILIES (when an extracted item belongs to one of these product families, reuse its exact family name in "family_group_name" and align its category/UOM):\n${existingParentFamilies
-              .slice(0, 60)
-              .map(
-                (pf: any) =>
-                  `- "${pf.name}"${pf.category ? ` [Category: ${pf.category}]` : ""}${pf.unit ? ` [UOM: ${pf.unit}]` : ""}`
-              )
-              .join("\n")}\n`
-          : "";
-
-      const cleanGuidelines = String(workspaceCatalogGuidelines || "").trim();
-      const customGuidelinesSection = cleanGuidelines
-        ? `\nACTIVE WORKSPACE CATALOG AI RULES (APPLY THESE WORKSPACE-SPECIFIC STANDARDS):\n${cleanGuidelines}\n`
-        : "";
-
-      const systemInstruction = `You are a Principal Engineering Catalog Architect and B2B Industrial Product Data Extractor.
-Analyze the provided document or raw text/Excel paste and extract EVERY product, model, or size variant into the requested JSON format.
-${categoryListHint}${parentFamiliesHint}${customGuidelinesSection}
-UNIVERSAL CATALOG HYGIENE & EXTRACTION RULES:
-1. Format product titles as "[BRAND] [Clean Product Name]". Never hardcode a size or model into a "family_group_name" / parent title — put differentiating sizes, capacities, or models into "variant_label" and "model_part_no".
-2. Leave "description" blank ("") unless there is a genuine concise technical subtitle distinct from the title and spec attributes (never copy-paste the title into "description").
-3. Prefer matching the active workspace's existingCategories and existingParentFamilies when applicable instead of inventing near-duplicate categories.
-4. Extract technical parameters into "attributes" as [{ "key": "...", "value": "..." }] using canonical keys ("MOC" for Material/Material of Construction/Body Material, "Dimensions", "Design Pressure", "Operating Temperature", "Flow Rate", "Capacity", "Operation", "Connection", "Power / Voltage", "Standard", "Packing", "Micron Rating"; do NOT map generic "Size" to "Grain Size", and keep "Bulk Density" as "Bulk Density").
-5. Format technical spec values according to ISO 80000 / SI conventions ("10 kg", "10.5 bar", "2.0 – 3.5 mm", "25 kg/bag", "48\\" × 72\\"", "27.5 m³/h") and commercial UOM ("unit") in singular Title-Case ("Nos", "Set", "Bag", "Bucket", "Drum", "Kg", "m³", "Mtr", "Lot", "Roll", "Box", "Pack", "Carton", "Pair", "Ltr", "Unit").
-6. NEVER emit Brand, Model, Origin, or Delivery / Lead Time inside "attributes" — place them ONLY in "brand_make", "model_part_no", "country_of_origin", and "availability".
-7. If an item is a composite package/set listing included sub-items, set "is_composite_set": true and populate "sub_components".
-8. Output valid JSON with shape { "currency": "AED", "detected_document_type": "string", "products": [ ... ] }.`;
+      const systemInstruction = getCatalogExtractionSystemPrompt({
+        existingCategories: Array.isArray(existingCategories) ? existingCategories : [],
+        existingParentFamilies: Array.isArray(existingParentFamilies) ? existingParentFamilies : [],
+        workspaceCatalogGuidelines: String(workspaceCatalogGuidelines || ""),
+      });
 
       const defaultCascade =
-        scanMode === "deep"
-          ? ["gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]
-          : ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
+        normalizedScanMode === "deep"
+          ? [...DEEP_MODEL_CASCADE, "gemini-2.5-flash"]
+          : [...DEFAULT_MODEL_CASCADE, "gemini-3-flash-preview"];
 
-      const modelsPool =
-        preferredModel && preferredModel !== "auto"
-          ? [preferredModel, ...defaultCascade.filter((m) => m !== preferredModel)]
-          : defaultCascade;
+      const modelsPool = Array.from(
+        new Set(
+          preferredModel && preferredModel !== "auto"
+            ? [preferredModel, ...defaultCascade.filter((m) => m !== preferredModel)]
+            : defaultCascade
+        )
+      );
 
       let usedModel = modelsPool[0];
       const response = await retryWithBackoffAndFallback(async (modelName) => {
         usedModel = modelName;
-        const isModern =
-          modelName.startsWith("gemini-4-") ||
-          modelName.startsWith("gemini-3.8-") ||
-          modelName.startsWith("gemini-3.6-") ||
-          modelName.startsWith("gemini-3.5-");
+        const generationConfig = buildCompatibleGenerationConfig(modelName, normalizedScanMode);
         return ai.models.generateContent({
           model: modelName,
           contents: [
@@ -534,18 +521,10 @@ UNIVERSAL CATALOG HYGIENE & EXTRACTION RULES:
               text: "Extract all products, variant families, technical specification attributes, pricing, and BOM sub-components into the required JSON format.",
             },
           ],
-          config: isModern
-            ? {
-                systemInstruction,
-                responseMimeType: "application/json",
-                maxOutputTokens: 65536,
-              }
-            : {
-                systemInstruction,
-                temperature: 0.1,
-                responseMimeType: "application/json",
-                maxOutputTokens: 65536,
-              },
+          config: {
+            systemInstruction,
+            ...generationConfig,
+          },
         });
       }, modelsPool);
 
@@ -580,6 +559,82 @@ UNIVERSAL CATALOG HYGIENE & EXTRACTION RULES:
         error: errMsg,
         isAuthError,
         isQuotaError,
+      });
+    }
+  });
+
+  // Server-side Gemini API Health & Ping Diagnostics Route
+  app.post("/api/gemini/health-check", async (req, res) => {
+    const startTime = Date.now();
+    try {
+      const customUserKey = req.headers["x-user-gemini-api-key"] as string | undefined;
+      const ai = getGeminiClient(customUserKey);
+      if (!ai) {
+        return res.status(401).json({
+          ok: false,
+          error: "No active Gemini API key is configured on the server. Set GEMINI_API_KEY in Settings > Secrets or add a personal key.",
+          isApiKeyMissing: true,
+          latencyMs: Date.now() - startTime,
+        });
+      }
+
+      const healthModelsPool = Array.from(
+        new Set([
+          ...DEFAULT_MODEL_CASCADE,
+          "gemini-3-flash-preview",
+          "gemini-3.1-flash-lite-preview",
+          "gemini-2.5-flash",
+        ])
+      );
+
+      let connectedModel = healthModelsPool[0];
+      const response = await retryWithBackoffAndFallback((modelName) => {
+        connectedModel = modelName;
+        return ai.models.generateContent({
+          model: modelName,
+          contents: "PING_API_KEY_HEALTH_TEST. Just reply 'OK'.",
+          config: {
+            maxOutputTokens: 16,
+          },
+        });
+      }, healthModelsPool);
+
+      const reply = (response.text || "").trim();
+      const latencyMs = Date.now() - startTime;
+      if (!reply) {
+        return res.status(502).json({
+          ok: false,
+          error: "Empty response from Gemini.",
+          latencyMs,
+        });
+      }
+
+      return res.json({
+        ok: true,
+        model: connectedModel,
+        latencyMs,
+        keySource: customUserKey?.trim() ? "personal" : "server",
+      });
+    } catch (error: any) {
+      const latencyMs = Date.now() - startTime;
+      const errMsg = String(error?.message || "Connection error while communicating with Gemini API.");
+      const isAuthError =
+        error?.status === 401 ||
+        error?.status === 403 ||
+        errMsg.includes("401") ||
+        errMsg.includes("UNAUTHENTICATED");
+      const isQuotaError =
+        error?.status === 429 ||
+        errMsg.includes("429") ||
+        errMsg.includes("Quota") ||
+        errMsg.includes("RESOURCE_EXHAUSTED");
+
+      return res.status(isAuthError ? 401 : isQuotaError ? 429 : 500).json({
+        ok: false,
+        error: errMsg,
+        isAuthError,
+        isQuotaError,
+        latencyMs,
       });
     }
   });

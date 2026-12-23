@@ -42,7 +42,7 @@ import GeminiKeyModal from './GeminiKeyModal';
 import IndustryTaxonomyManager from './IndustryTaxonomyManager';
 import { WorkspaceDocumentProfileSettings } from './settings/WorkspaceDocumentProfileSettings';
 import HoverScrollText from './common/HoverScrollText';
-import { DEFAULT_MODEL_CASCADE, discoverLiveGeminiModels } from '../utils/aiExtractionClient';
+import { testGeminiHealthViaServer } from '../utils/aiExtractionClient';
 import { signOut, deleteUser } from 'firebase/auth';
 import { writeBatch, collection, query, where, getDocs, doc, arrayRemove, setDoc } from 'firebase/firestore';
 import { auth, db, safeDeleteDoc, safeGetDocs, safeUpdateDoc } from '../firebase';
@@ -767,78 +767,17 @@ export default function SettingsHub({
     const startTime = Date.now();
     try {
       const userApiKey = localStorage.getItem('omni_user_gemini_api_key') || '';
-      if (!userApiKey) {
-        throw new Error("No API key configured in local storage.");
-      }
+      const result = await testGeminiHealthViaServer(userApiKey);
+      const latencyMs = result.latencyMs || Date.now() - startTime;
+      const connectedModel = result.model || 'Gemini';
+      const sourceLabel = result.keySource === 'personal' ? 'personal key' : 'server environment key';
 
-      const { GoogleGenerativeAI } = await import('@google/generative-ai');
-      const genAI = new GoogleGenerativeAI(userApiKey);
-      const testPool = Array.from(
-        new Set([
-          'gemini-3.1-flash-lite',
-          'gemini-flash-latest',
-          'gemini-3-flash-preview',
-          'gemini-3.1-pro-preview',
-          ...DEFAULT_MODEL_CASCADE,
-        ])
-      );
-
-      let reply = '';
-      let connectedModel = '';
-      let lastTestError: any = null;
-
-      for (const candidateModel of testPool) {
-        try {
-          const model = genAI.getGenerativeModel({ model: candidateModel });
-          const response = await model.generateContent({
-            contents: [{ role: 'user', parts: [{ text: "PING_API_KEY_HEALTH_TEST. Just reply 'OK'." }] }],
-            generationConfig: { maxOutputTokens: 10 }
-          });
-          const text = response.response.text();
-          if (text) {
-            reply = text;
-            connectedModel = candidateModel;
-            break;
-          }
-        } catch (modelErr: any) {
-          lastTestError = modelErr;
-        }
-      }
-
-      if (!reply) {
-        const discovered = await discoverLiveGeminiModels(userApiKey);
-        for (const liveModel of discovered) {
-          if (testPool.includes(liveModel)) continue;
-          try {
-            const model = genAI.getGenerativeModel({ model: liveModel });
-            const response = await model.generateContent({
-              contents: [{ role: 'user', parts: [{ text: "PING_API_KEY_HEALTH_TEST. Just reply 'OK'." }] }],
-              generationConfig: { maxOutputTokens: 10 }
-            });
-            const text = response.response.text();
-            if (text) {
-              reply = text;
-              connectedModel = liveModel;
-              break;
-            }
-          } catch (modelErr: any) {
-            lastTestError = modelErr;
-          }
-        }
-      }
-
-      const latencyMs = Date.now() - startTime;
-
-      if (reply) {
-        setApiKeyTestResult({
-          status: 'active',
-          message: `Gemini API key is valid and connected via ${connectedModel}! Response time: ${latencyMs}ms.`,
-          latencyMs
-        });
-        if (triggerToast) triggerToast(`API Key active via ${connectedModel} (${latencyMs}ms)`, 'success');
-      } else {
-        throw lastTestError || new Error("Empty response from Gemini.");
-      }
+      setApiKeyTestResult({
+        status: 'active',
+        message: `Gemini API is active (${sourceLabel}) and connected via ${connectedModel}! Response time: ${latencyMs}ms.`,
+        latencyMs
+      });
+      if (triggerToast) triggerToast(`Gemini API active via ${connectedModel} (${latencyMs}ms)`, 'success');
     } catch (err: any) {
       const latencyMs = Date.now() - startTime;
       setApiKeyTestResult({

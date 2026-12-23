@@ -1,4 +1,3 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import {
   formatSiTechnicalValue,
   normalizeCatalogUnit,
@@ -10,6 +9,9 @@ import { normalizeExtractedLineItems } from './aiExtractionNormalizer';
 
 import {
   getExtractionSystemPrompt,
+  getCatalogExtractionSystemPrompt,
+  type CatalogParentFamilyHint,
+  type CatalogExtractionPromptContext,
   AVAILABLE_GEMINI_MODELS,
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
@@ -19,6 +21,9 @@ import {
 
 export {
   getExtractionSystemPrompt,
+  getCatalogExtractionSystemPrompt,
+  type CatalogParentFamilyHint,
+  type CatalogExtractionPromptContext,
   AVAILABLE_GEMINI_MODELS,
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
@@ -26,53 +31,62 @@ export {
   buildCompatibleGenerationConfig
 };
 
-export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]> {
-  if (!apiKey) return [];
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+export interface GeminiHealthCheckResult {
+  ok: boolean;
+  model?: string;
+  latencyMs: number;
+  keySource?: 'personal' | 'server';
+  error?: string;
+}
 
-    const candidates = rawModels
-      .filter((m) => {
-        const methods: string[] = Array.isArray(m?.supportedGenerationMethods)
-          ? m.supportedGenerationMethods
-          : [];
-        if (!methods.includes('generateContent')) return false;
-        const name = String(m?.name || '').replace(/^models\//, '').toLowerCase();
-        if (!name.startsWith('gemini-')) return false;
-        const excluded = ['1.5', '1.0', '2.0', 'embedding', 'imagen', 'veo', 'tts', 'audio', 'robotics', 'computer-use', 'customtools'];
-        if (excluded.some((ex) => name.includes(ex))) return false;
-        return true;
-      })
-      .map((m) => String(m.name).replace(/^models\//, ''));
+/**
+ * Verifies the active server-side Gemini API connection via /api/gemini/health-check.
+ */
+export async function testGeminiHealthViaServer(
+  customApiKey?: string
+): Promise<GeminiHealthCheckResult> {
+  const startTime = Date.now();
+  const { getFirebaseAuthHeaders } = await import('./firebaseAuthHeaders');
+  const authHeaders = await getFirebaseAuthHeaders();
+  const trimmedKey =
+    (customApiKey && customApiKey.trim()) ||
+    (typeof window !== 'undefined' ? localStorage.getItem('omni_user_gemini_api_key')?.trim() : '') ||
+    '';
 
-    // Prioritize Gemini 4 Hydrogen -> 3.8 Flash -> 4 Argon -> 3.6 Flash -> 3.5 Flash-Lite -> 2.5 Flash
-    candidates.sort((a, b) => {
-      const score = (id: string) => {
-        if (id === 'gemini-4-hydrogen') return 140;
-        if (id === 'gemini-3.8-flash') return 135;
-        if (id === 'gemini-4-argon') return 130;
-        if (id === 'gemini-3.6-flash') return 125;
-        if (id === 'gemini-3.5-flash-lite') return 120;
-        if (id === 'gemini-2.5-flash') return 110;
-        if (id.includes('hydrogen')) return 108;
-        if (id.includes('flash') && !id.includes('lite')) return 95;
-        if (id.includes('flash-lite')) return 85;
-        if (id.includes('argon') || id.includes('pro')) return 75;
-        return 50;
-      };
-      return score(b) - score(a);
-    });
-
-    return Array.from(new Set(candidates));
-  } catch (err) {
-    console.warn('[aiExtractionClient] Failed to discover live Gemini models:', err);
-    return [];
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...authHeaders,
+  };
+  if (trimmedKey) {
+    headers['x-user-gemini-api-key'] = trimmedKey;
   }
+
+  const res = await fetch('/api/gemini/health-check', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  });
+
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    // non-JSON response
+  }
+
+  const latencyMs = payload?.latencyMs ?? Date.now() - startTime;
+  if (!res.ok || !payload?.ok) {
+    throw new Error(
+      payload?.error || `Gemini API health check failed (HTTP ${res.status}).`
+    );
+  }
+
+  return {
+    ok: true,
+    model: payload.model,
+    latencyMs,
+    keySource: payload.keySource,
+  };
 }
 
 export async function extractEnquiryClientSide(
@@ -87,237 +101,66 @@ export async function extractEnquiryClientSide(
   onStatusUpdate?: (status: string) => void,
   scanMode: 'fast' | 'deep' = 'fast'
 ): Promise<any> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const trimmedApiKey = String(apiKey || '').trim();
-  if (!trimmedApiKey) {
-    // Fall back to the authenticated Express server endpoint (/api/gemini/extract-enquiry)
-    // when no personal client-side Gemini API key is configured.
-    onStatusUpdate?.('Scanning via server AI extraction engine...');
-    const { getFirebaseAuthHeaders } = await import('./firebaseAuthHeaders');
-    const authHeaders = await getFirebaseAuthHeaders();
-    const serverRes = await fetch('/api/gemini/extract-enquiry', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-      body: JSON.stringify({
-        fileName,
-        mimeType,
-        content: isBase64 && content.includes(',') ? content.split(',')[1] : content,
-        isBase64,
-        salespersons: salespersons || [],
-        preferredModel: preferredModel || 'auto',
-        scanMode,
-      }),
-      signal,
-    });
+  const scanLabel = scanMode === 'deep' ? 'Deep Scan' : 'Fast Scan';
+  const modelLabel =
+    preferredModel && preferredModel !== 'auto' ? preferredModel : 'server AI extraction engine';
+  onStatusUpdate?.(`Scanning with ${modelLabel} (${scanLabel})...`);
 
-    const contentType = serverRes.headers.get('content-type') || '';
-    if (!serverRes.ok || !contentType.includes('application/json')) {
-      let errPayload: any = null;
-      try {
-        errPayload = await serverRes.json();
-      } catch {
-        // ignore non-JSON responses
-      }
-      throw new Error(
-        errPayload?.error ||
-          'No active Gemini API Key found. Please enter your personal API key in Settings or AI Studio.'
-      );
-    }
-
-    const serverData = await serverRes.json();
-    if (serverData && typeof serverData === 'object' && Array.isArray(serverData.line_items)) {
-      serverData.line_items = normalizeExtractedLineItems(serverData.line_items, {
-        globalDeliveryPeriod: serverData.delivery_period,
-      });
-    }
-    return serverData;
+  const { getFirebaseAuthHeaders } = await import('./firebaseAuthHeaders');
+  const authHeaders = await getFirebaseAuthHeaders();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...authHeaders,
+  };
+  if (trimmedApiKey) {
+    headers['x-user-gemini-api-key'] = trimmedApiKey;
   }
 
-  const genAI = new GoogleGenerativeAI(trimmedApiKey);
-  const systemInstruction = getExtractionSystemPrompt(salespersons || []);
+  const serverRes = await fetch('/api/gemini/extract-enquiry', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      fileName,
+      mimeType,
+      content: isBase64 && content.includes(',') ? content.split(',')[1] : content,
+      isBase64,
+      salespersons: salespersons || [],
+      preferredModel: preferredModel || 'auto',
+      scanMode,
+    }),
+    signal,
+  });
 
-  const filePart = isBase64
-    ? {
-        inlineData: {
-          mimeType: mimeType || "image/png",
-          data: content.includes(',') ? content.split(',')[1] : content,
-        },
-      }
-    : {
-        text: `Document Name: ${fileName}\n\nDocument Plain Text:\n${content}`,
-      };
-
-  const baseCascade =
-    scanMode === 'deep'
-      ? DEEP_MODEL_CASCADE
-      : DEFAULT_MODEL_CASCADE;
-
-  const primaryModel = preferredModel && preferredModel !== 'auto' ? preferredModel : baseCascade[0];
-  const modelSequence = Array.from(
-    new Set([primaryModel, ...baseCascade.filter((m) => m !== primaryModel)])
-  );
-
-  const perModelTimeoutMs = scanMode === 'deep' ? 90000 : 45000;
-  let lastError: any = null;
-  let hasAttemptedLiveDiscovery = false;
-
-  for (let i = 0; i < modelSequence.length; i++) {
-    const modelName = modelSequence[i];
-
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-
-    onStatusUpdate?.(
-      i === 0
-        ? `Scanning with ${modelName} (${scanMode === 'deep' ? 'Deep Scan' : 'Fast Scan'})...`
-        : `Failing over to ${modelName} (${i + 1}/${modelSequence.length})...`
-    );
-
-    let modelTimeoutTimer: any = null;
-    let abortListener: (() => void) | undefined;
-
+  const contentType = serverRes.headers.get('content-type') || '';
+  if (!serverRes.ok || !contentType.includes('application/json')) {
+    let errPayload: any = null;
     try {
-      const modelWithSystemPrompt = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction,
-      });
-
-      const generationConfig = buildCompatibleGenerationConfig(modelName, scanMode);
-
-      const callPromise = modelWithSystemPrompt.generateContent({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              filePart as any,
-              {
-                text: "Analyze the attached document or raw Excel copy-pasted text and extract the enquiry details (including any sub_components for packages/sets) into the requested JSON format.",
-              },
-            ],
-          },
-        ],
-        generationConfig,
-      });
-
-      const perModelTimeoutPromise = new Promise<never>((_, reject) => {
-        modelTimeoutTimer = setTimeout(() => {
-          const timeoutErr: any = new Error(
-            `Model ${modelName} call exceeded ${Math.round(perModelTimeoutMs / 1000)}s latency threshold.`
-          );
-          timeoutErr.isModelTimeout = true;
-          reject(timeoutErr);
-        }, perModelTimeoutMs);
-      });
-
-      const racePromises: Promise<any>[] = [callPromise, perModelTimeoutPromise];
-
-      if (signal) {
-        const abortPromise = new Promise<never>((_, reject) => {
-          if (signal.aborted) {
-            reject(new DOMException('Aborted', 'AbortError'));
-            return;
-          }
-          abortListener = () => {
-            reject(new DOMException('Aborted', 'AbortError'));
-          };
-          signal.addEventListener('abort', abortListener, { once: true });
-        });
-        racePromises.push(abortPromise);
-      }
-
-      const response: any = await Promise.race(racePromises);
-
-      const text = response.response.text();
-      let parsed: any;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        const stripped = text.replace(/^```json\n?/i, '').replace(/\n?```$/i, '').trim();
-        parsed = JSON.parse(stripped);
-      }
-      if (parsed && typeof parsed === 'object') {
-        if (Array.isArray(parsed.line_items)) {
-          parsed.line_items = normalizeExtractedLineItems(parsed.line_items, {
-            globalDeliveryPeriod: parsed.delivery_period
-          });
-        }
-        parsed._ai_model_used = modelName;
-      }
-      return parsed;
-    } catch (err: any) {
-      lastError = err;
-
-      // If aborted, exit immediately without retrying other models
-      if (
-        err?.name === 'AbortError' ||
-        err?.message?.toLowerCase().includes('abort') ||
-        signal?.aborted
-      ) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-
-      // Handle per-model timeout
-      if (err?.isModelTimeout) {
-        console.warn(`[aiExtractionClient] ${modelName} latency threshold reached.`);
-        const hasNextModel = i < modelSequence.length - 1;
-        if (hasNextModel) {
-          onStatusUpdate?.(`${modelName} timed out. Failing over to next engine...`);
-          continue;
-        } else {
-          throw new Error(`Model ${modelName} timed out and no more engines are available in pool.`);
-        }
-      }
-
-      const errMsg = String(err?.message || '');
-      const lowerMsg = errMsg.toLowerCase();
-      const isInvalidApiKey =
-        lowerMsg.includes('api_key_invalid') ||
-        lowerMsg.includes('api key not valid') ||
-        lowerMsg.includes('unauthenticated');
-
-      if (isInvalidApiKey) {
-        throw err;
-      }
-
-      // Treat 400, 404, 429, 500, 503, unsupported model, or network errors as immediate failover triggers (<100ms)
-      if (i === modelSequence.length - 1 && !hasAttemptedLiveDiscovery) {
-        hasAttemptedLiveDiscovery = true;
-        onStatusUpdate?.('Discovering live Gemini models for failover...');
-        const discovered = await discoverLiveGeminiModels(apiKey);
-        const untried = discovered.filter((m) => !modelSequence.includes(m));
-        if (untried.length > 0) {
-          modelSequence.push(...untried);
-        }
-      }
-
-      const hasNextModel = i < modelSequence.length - 1;
-      if (hasNextModel) {
-        onStatusUpdate?.(`${modelName} unavailable. Failing over immediately...`);
-        console.warn(`[aiExtractionClient] ${modelName} failed (${errMsg}). Failing over immediately to next model...`);
-        await new Promise((r) => setTimeout(r, 60));
-        continue;
-      }
-
-      throw err;
-    } finally {
-      if (modelTimeoutTimer) {
-        clearTimeout(modelTimeoutTimer);
-      }
-      if (signal && abortListener) {
-        signal.removeEventListener('abort', abortListener);
-      }
+      errPayload = await serverRes.json();
+    } catch {
+      // ignore non-JSON responses
     }
+    throw new Error(
+      errPayload?.error ||
+        `AI extraction failed (HTTP ${serverRes.status}). Please check your Gemini API configuration.`
+    );
   }
 
-  throw lastError || new Error('All models in fallback cascade failed to extract enquiry.');
+  const serverData = await serverRes.json();
+  if (serverData && typeof serverData === 'object' && Array.isArray(serverData.line_items)) {
+    serverData.line_items = normalizeExtractedLineItems(serverData.line_items, {
+      globalDeliveryPeriod: serverData.delivery_period,
+    });
+  }
+  return serverData;
 }
 
 /**
- * Client-side fallback for AI Quick Assist (summarize_notes and draft_whatsapp)
- * when the Express backend endpoint is unreachable on static deployments.
+ * Server-backed AI Quick Assist (summarize_notes and draft_whatsapp).
  */
 export async function quickAssistClientSide(
   action: 'summarize_notes' | 'draft_whatsapp',
@@ -330,72 +173,56 @@ export async function quickAssistClientSide(
     purpose?: string;
     notes?: string;
     salespersonName?: string;
+    followupDate?: string;
   }
 ): Promise<string> {
   const resolvedKey =
     (params.apiKey && params.apiKey.trim()) ||
     (typeof window !== 'undefined' ? localStorage.getItem('omni_user_gemini_api_key')?.trim() : '') ||
-    (import.meta as any).env?.VITE_GEMINI_API_KEY ||
     '';
 
-  if (!resolvedKey) {
-    throw new Error('GEMINI_API_KEY_MISSING: No active Gemini API key found. Please configure your personal API key in Settings.');
+  const { getFirebaseAuthHeaders } = await import('./firebaseAuthHeaders');
+  const authHeaders = await getFirebaseAuthHeaders();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...authHeaders,
+  };
+  if (resolvedKey) {
+    headers['x-user-gemini-api-key'] = resolvedKey;
   }
 
-  const genAI = new GoogleGenerativeAI(resolvedKey);
-  const prompt =
-    action === 'summarize_notes'
-      ? `You are an expert B2B CRM sales assistant.
-Refine and structure the following rough activity notes into a clean, professional, concise CRM log entry (2-4 bullet points or short sentences, preserving all key facts, pricing, or commitments).
-Company: ${params.companyName || 'Client'}
-Contact: ${params.contactName || 'N/A'}
-Channel: ${params.channel || 'Call'}
-Purpose: ${params.purpose || 'Follow-Up'}
-Outcome: ${params.outcome || 'Logged'}
-Raw Notes: ${params.notes || 'Discussed quotation status and next steps.'}
+  const { apiKey: _ignoredKey, ...bodyPayload } = params;
+  const response = await fetch('/api/gemini/quick-assist', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      action,
+      ...bodyPayload,
+    }),
+  });
 
-Output ONLY the refined notes text without introductory filler.`
-      : `You are an expert B2B sales executive in the UAE/GCC.
-Draft a concise, polite, ready-to-send WhatsApp follow-up message based on this activity:
-Company: ${params.companyName || 'Valued Client'}
-Contact Name: ${params.contactName || 'Sir/Madam'}
-Purpose: ${params.purpose || 'Quotation Follow-Up'}
-Outcome: ${params.outcome || 'Follow-Up'}
-Context / Notes: ${params.notes || 'Following up on our submitted commercial quotation.'}
-Sender: ${params.salespersonName || 'Sales Team'}
+  let data: any = null;
+  try {
+    data = await response.json();
+  } catch {
+    // ignore non-JSON responses
+  }
 
-Keep it warm, professional, and brief (3-5 sentences max). Output ONLY the WhatsApp message text.`;
-
-  let lastErr: any = null;
-  const triedModels = new Set<string>();
-
-  for (const modelName of DEFAULT_MODEL_CASCADE) {
-    triedModels.add(modelName);
-    try {
-      const model = genAI.getGenerativeModel({ model: modelName });
-      const result = await model.generateContent(prompt);
-      const text = result.response.text().trim();
-      if (text) return text;
-    } catch (err: any) {
-      lastErr = err;
+  if (!response.ok) {
+    if (data?.isApiKeyMissing) {
+      throw new Error(data.error || 'GEMINI_API_KEY_MISSING');
     }
-  }
-
-  const discovered = await discoverLiveGeminiModels(resolvedKey);
-  for (const liveModel of discovered) {
-    if (triedModels.has(liveModel)) continue;
-    triedModels.add(liveModel);
-    try {
-      const model = genAI.getGenerativeModel({ model: liveModel });
-      const result = await model.generateContent(prompt);
-      const text = result.response.text().trim();
-      if (text) return text;
-    } catch (err: any) {
-      lastErr = err;
+    if (data?.isQuotaError || response.status === 429) {
+      throw new Error(data?.error || 'QUOTA_OR_KEY_NEEDED');
     }
+    throw new Error(data?.error || `AI Assist failed (HTTP ${response.status}).`);
   }
 
-  throw lastErr || new Error('Failed to generate AI Quick Assist response.');
+  if (data?.result) {
+    return String(data.result).trim();
+  }
+
+  throw new Error(data?.error || 'Failed to generate AI Quick Assist response.');
 }
 
 // ============================================================================
@@ -445,153 +272,9 @@ export interface ExtractedCatalogBatchResult {
   _ai_model_used?: string;
 }
 
-export interface CatalogParentFamilyHint {
-  name: string;
-  category?: string;
-  unit?: string;
-}
-
-export interface CatalogExtractionPromptContext {
-  existingCategories?: string[];
-  existingParentFamilies?: CatalogParentFamilyHint[];
-  workspaceCatalogGuidelines?: string;
-}
-
 export function canonicalizeCatalogAttributeKey(rawKey: string): string {
   return normalizeSpecKey(rawKey);
 }
-
-export const getCatalogExtractionSystemPrompt = (
-  contextOrCategories: string[] | CatalogExtractionPromptContext = []
-) => {
-  const existingCategories = Array.isArray(contextOrCategories)
-    ? contextOrCategories
-    : contextOrCategories.existingCategories || [];
-  const existingParentFamilies = Array.isArray(contextOrCategories)
-    ? []
-    : contextOrCategories.existingParentFamilies || [];
-  const workspaceCatalogGuidelines = Array.isArray(contextOrCategories)
-    ? ''
-    : (contextOrCategories.workspaceCatalogGuidelines || '').trim();
-
-  const categoryListHint =
-    existingCategories.length > 0
-      ? `EXISTING WORKSPACE CATEGORIES (PREFER matching one of these exact categories when applicable instead of inventing near-duplicate categories — e.g. do NOT create "Media" if "Filter Media" exists):\n${existingCategories
-          .slice(0, 60)
-          .map((c) => `- "${c}"`)
-          .join('\n')}`
-      : `Suggest a clean commercial category name (e.g. "FRP Filter Vessels", "Dosing Pumps", "RO Membranes", "Valves & Instruments", "Filter Media", "Chemical Dosing Tanks", "Control Panels").`;
-
-  const parentFamiliesHint =
-    existingParentFamilies.length > 0
-      ? `\nEXISTING WORKSPACE PARENT PRODUCT FAMILIES (when an extracted item belongs to one of these product families, reuse its exact family name in "family_group_name" and align its category/UOM):\n${existingParentFamilies
-          .slice(0, 60)
-          .map(
-            (pf) =>
-              `- "${pf.name}"${pf.category ? ` [Category: ${pf.category}]` : ''}${pf.unit ? ` [UOM: ${pf.unit}]` : ''}`
-          )
-          .join('\n')}\n`
-      : '';
-
-  const customGuidelinesSection = workspaceCatalogGuidelines
-    ? `\nACTIVE WORKSPACE CATALOG AI RULES (APPLY THESE WORKSPACE-SPECIFIC STANDARDS):\n${workspaceCatalogGuidelines}\n`
-    : '';
-
-  return `You are a Principal Engineering Catalog Architect and B2B Industrial Product Data Extractor.
-Your task is to analyze the provided document (PDF datasheet, manufacturer catalog page, supplier quotation, price list, image/screenshot of a specification table, Word document, or raw multi-column Excel/text paste) and extract EVERY product, model, or size variant into a structured JSON catalog payload.
-
-${categoryListHint}${parentFamiliesHint}${customGuidelinesSection}
-UNIVERSAL CATALOG HYGIENE & EXTRACTION RULES (APPLIES TO ALL WORKSPACES):
-1. PRODUCT TITLES, PARENT FAMILIES & VARIANT LABELS (name, family_group_name, variant_label):
-   - Format product titles as "[BRAND] [Clean Product Name]" when a brand/make is known.
-   - NEVER hardcode a size, capacity, or model code into a "family_group_name" / parent title — put differentiating sizes, capacities, dimensions, or models into "variant_label" and "model_part_no".
-   - Whenever 2 or more rows belong to the same base product family (or when an item matches one of the EXISTING WORKSPACE PARENT PRODUCT FAMILIES above):
-     * Set "family_group_name" on each sibling to the shared clean Parent Family Name (e.g., "AVENTURA Multimedia FRP Filter Vessel" or "SEKO Tekna Evo Solenoid Dosing Pump") — WITHOUT the specific size/capacity suffix.
-     * Set "variant_label" on each sibling to its concise differentiating size, dimension, flow, capacity, or model rating (e.g., "42\\" × 72\\"", "48\\" × 72\\"", "10 L/h @ 8 bar", "100 L").
-     * Set "name" on each sibling to a clean title.
-   - Leave "description" blank ("") unless there is a genuine concise technical subtitle distinct from the title and spec attributes (NEVER copy-paste or repeat the product title into "description").
-
-2. PRICING & CURRENCY DETECTION:
-   - Detect the source currency ("AED", "USD", "EUR", "GBP", "SAR"). Default to "AED" if unspecified.
-   - If a single price is given per item, populate it in "unit_price" (and if both cost/net price and list/selling price are shown, populate BOTH "cost_price" and "unit_price").
-   - Never output NaN or formatted strings for prices; always output clean numbers (e.g., 12970).
-
-3. TECHNICAL ATTRIBUTES, CANONICAL KEYS & ISO 80000 / SI UNIT FORMATTING:
-   - Extract technical parameters into the "attributes" array as [{ "key": "...", "value": "..." }].
-   - Use clean canonical attribute keys:
-     * "MOC" (for Material, Material of Construction, Body Material, Construction Material — ALWAYS use "MOC", never "Material")
-     * "Dimensions" (for diameter × height, L × W × H, Dimension (mm), e.g. "48\\" × 72\\" (1200 × 1800 mm)"). Note: do NOT map generic "Size" to "Grain Size" — only use "Grain Size" for actual filter media particle/granule size, and keep "Bulk Density" as "Bulk Density".
-     * "Design Pressure" (e.g. "6 bar" or "10.5 bar (150 PSI)")
-     * "Operating Temperature" (e.g. "45 °C")
-     * "Flow Rate" (e.g. "10 L/h", "15 m³/h")
-     * "Capacity" (e.g. "500 L")
-     * "Operation" (e.g. "Automatic Duplex", "Manual Multiport")
-     * "Connection" (e.g. "4\\" Flanged Top & Bottom", "DN50 PN16")
-     * "Power / Voltage" (e.g. "230 V / 1Ph / 50 Hz, 0.55 kW")
-     * "Standard" (e.g. "ASME / NSF Certified", "CE")
-     * "Packing" (e.g. "25 kg/bag", "20 L/drum")
-   - STRICT ISO 80000 / SI UNIT CONVENTIONS:
-     * Enforce a single space between number and SI symbol ("10 kg", "10.5 bar", "40 L", "1.1 mm", "45 °C", "5 μm"), keeping inch/percent tight ("60\\"", "70%").
-     * Format numeric ranges with an en-dash ("–"), matched decimal places, and a single unit at the end ("2.0 – 3.5 mm", "0.4 – 0.8 mm", "20 – 32 A").
-     * Format compound packaging and flow units with a tight slash ("10 kg/bag", "25 kg/bag", "22.68 kg/bag", "27.5 m³/h", "10 L/h", "1600 m²/m³") and dimensions with "×" ("48\\" × 72\\"").
-     * Standardize commercial UOM ("unit") to singular Title-Case ("Nos", "Set", "Bag", "Bucket", "Drum", "Kg", "m³", "Mtr", "Lot", "Roll", "Box", "Pack", "Carton", "Pair", "Ltr", "Unit").
-   - DO NOT DUPLICATE DEDICATED FIELDS IN ATTRIBUTES:
-     * NEVER place Brand/Make, Model/Part No, Country of Origin, or Delivery/Lead Time/Availability inside "attributes" — place them ONLY in "brand_make", "model_part_no", "country_of_origin", and "availability".
-
-4. COMPOSITE PACKAGES / KITS / SKIDS (is_composite_set & sub_components):
-   - If a product is an assembly, package, skid, or vessel set that explicitly lists included sub-components or bill of materials (e.g. "Including: 1 x FRP Vessel, 1 x Top & Bottom Distributor Set, 1 x Internal Riser Pipe, 5 x Media Bags"), set "is_composite_set": true and populate "sub_components":
-     [{ "item_name": "...", "quantity": 1, "unit": "Nos", "description": "...", "brand_make": "...", "model_part_no": "...", "unit_price": 0, "is_included_accessory": true, "attributes": [{ "key": "...", "value": "..." }] }].
-
-5. SKU GENERATION:
-   - Extract the explicit SKU / Part Number / Item Code if present in the source (NEVER alter or reformat part codes).
-   - If no SKU is present, leave "sku": "" (or if model_part_no is an exact part code like "AKA6002", you may use it in model_part_no).
-
-REQUIRED JSON OUTPUT FORMAT:
-{
-  "currency": "AED",
-  "detected_document_type": "Datasheet / Price List / Quotation / Spec Table",
-  "products": [
-    {
-      "name": "string",
-      "sku": "string",
-      "category": "string",
-      "brand_make": "string",
-      "model_part_no": "string",
-      "country_of_origin": "string",
-      "hs_code": "string",
-      "unit": "Nos",
-      "cost_price": 0,
-      "unit_price": 0,
-      "currency": "AED",
-      "availability": "Ex-Stock",
-      "description": "",
-      "family_group_name": "string (shared clean parent family name without size/model if multiple variants exist, else empty)",
-      "variant_label": "string (differentiating size/capacity/model label if part of a family, else empty)",
-      "is_composite_set": false,
-      "sub_components": [
-        {
-          "item_name": "string",
-          "quantity": 1,
-          "unit": "Nos",
-          "description": "string",
-          "brand_make": "string",
-          "model_part_no": "string",
-          "unit_price": 0,
-          "is_included_accessory": true,
-          "attributes": [
-            { "key": "string", "value": "string" }
-          ]
-        }
-      ],
-      "attributes": [
-        { "key": "Dimensions", "value": "48\\" × 72\\"" },
-        { "key": "Design Pressure", "value": "6 bar" },
-        { "key": "MOC", "value": "FRP" }
-      ]
-    }
-  ]
-}`;
-};
 
 /**
  * Infers a concrete MIME type from a filename extension when browser-provided `file.type`
@@ -1193,147 +876,20 @@ export async function extractCatalogProductsWithAI(params: {
     scanMode = 'fast'
   } = params;
 
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const resolvedKey =
     (params.apiKey && params.apiKey.trim()) ||
     (typeof window !== 'undefined' ? localStorage.getItem('omni_user_gemini_api_key')?.trim() : '') ||
-    (import.meta as any).env?.VITE_GEMINI_API_KEY ||
     '';
 
-  const systemInstruction = getCatalogExtractionSystemPrompt({
-    existingCategories,
-    existingParentFamilies,
-    workspaceCatalogGuidelines
-  });
+  const scanLabel = scanMode === 'deep' ? 'Deep Scan' : 'Fast Scan';
+  const modelLabel =
+    preferredModel && preferredModel !== 'auto' ? preferredModel : 'server AI extraction engine';
+  onStatusUpdate?.(`Extracting catalog specs with ${modelLabel} (${scanLabel})...`);
 
-  // 1. If a client-side / user key is present, run the direct multi-model cascade first
-  if (resolvedKey) {
-    const genAI = new GoogleGenerativeAI(resolvedKey);
-    const filePart = isBase64
-      ? {
-          inlineData: {
-            mimeType: mimeType || 'image/jpeg',
-            data: content.includes(',') ? content.split(',')[1] : content
-          }
-        }
-      : {
-          text: `Source File: ${fileName}\n\nRaw Content / Specification Table:\n${content}`
-        };
-
-    const baseCascade = scanMode === 'deep' ? DEEP_MODEL_CASCADE : DEFAULT_MODEL_CASCADE;
-    const primaryModel =
-      preferredModel && preferredModel !== 'auto' ? preferredModel : baseCascade[0];
-    const modelSequence = Array.from(
-      new Set([primaryModel, ...baseCascade.filter((m) => m !== primaryModel)])
-    );
-
-    const perModelTimeoutMs = scanMode === 'deep' ? 95000 : 48000;
-    let hasAttemptedLiveDiscovery = false;
-
-    for (let i = 0; i < modelSequence.length; i++) {
-      const modelName = modelSequence[i];
-      if (signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-
-      onStatusUpdate?.(
-        i === 0
-          ? `Extracting catalog specs with ${modelName} (${scanMode === 'deep' ? 'Deep Scan' : 'Fast Scan'})...`
-          : `Failing over to ${modelName} (${i + 1}/${modelSequence.length})...`
-      );
-
-      let modelTimeoutTimer: any = null;
-      let abortListener: (() => void) | undefined;
-
-      try {
-        const modelWithSystemPrompt = genAI.getGenerativeModel({
-          model: modelName,
-          systemInstruction
-        });
-
-        const generationConfig = buildCompatibleGenerationConfig(modelName, scanMode);
-
-        const callPromise = modelWithSystemPrompt.generateContent({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                filePart as any,
-                {
-                  text: 'Extract all products, variant families, technical specification attributes, pricing, and BOM sub-components into the required JSON format.'
-                }
-              ]
-            }
-          ],
-          generationConfig
-        });
-
-        const perModelTimeoutPromise = new Promise<never>((_, reject) => {
-          modelTimeoutTimer = setTimeout(() => {
-            const timeoutErr: any = new Error(
-              `Model ${modelName} exceeded ${Math.round(perModelTimeoutMs / 1000)}s latency threshold.`
-            );
-            timeoutErr.isModelTimeout = true;
-            reject(timeoutErr);
-          }, perModelTimeoutMs);
-        });
-
-        const racePromises: Promise<any>[] = [callPromise, perModelTimeoutPromise];
-        if (signal) {
-          const abortPromise = new Promise<never>((_, reject) => {
-            if (signal.aborted) {
-              reject(new DOMException('Aborted', 'AbortError'));
-              return;
-            }
-            abortListener = () => reject(new DOMException('Aborted', 'AbortError'));
-            signal.addEventListener('abort', abortListener, { once: true });
-          });
-          racePromises.push(abortPromise);
-        }
-
-        const response: any = await Promise.race(racePromises);
-        const text = response.response.text();
-        let parsed: any;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          const stripped = text.replace(/^```json\n?/i, '').replace(/\n?```$/i, '').trim();
-          parsed = JSON.parse(stripped);
-        }
-
-        return normalizeExtractedCatalogBatch(parsed, modelName);
-      } catch (err: any) {
-        if (
-          err?.name === 'AbortError' ||
-          err?.message?.toLowerCase().includes('abort') ||
-          signal?.aborted
-        ) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-
-        if (i === modelSequence.length - 1 && !hasAttemptedLiveDiscovery) {
-          hasAttemptedLiveDiscovery = true;
-          const discovered = await discoverLiveGeminiModels(resolvedKey);
-          const untried = discovered.filter((m) => !modelSequence.includes(m));
-          if (untried.length > 0) {
-            modelSequence.push(...untried);
-          }
-        }
-
-        const hasNextModel = i < modelSequence.length - 1;
-        if (hasNextModel) {
-          await new Promise((r) => setTimeout(r, 60));
-          continue;
-        }
-        // If all client models failed, fall through to try the server endpoint
-      } finally {
-        if (modelTimeoutTimer) clearTimeout(modelTimeoutTimer);
-        if (signal && abortListener) signal.removeEventListener('abort', abortListener);
-      }
-    }
-  }
-
-  // 2. Server-side endpoint fallback (/api/gemini/extract-catalog-products)
-  onStatusUpdate?.('Scanning via server AI extraction engine...');
   const { getFirebaseAuthHeaders } = await import('./firebaseAuthHeaders');
   const authHeaders = await getFirebaseAuthHeaders();
   const headers: Record<string, string> = {
@@ -1369,7 +925,7 @@ export async function extractCatalogProductsWithAI(params: {
     }
     throw new Error(
       errPayload?.error ||
-        `AI Catalog extraction failed (${serverRes.status}). Please verify your Gemini API key in Settings.`
+        `AI Catalog extraction failed (${serverRes.status}). Please verify your Gemini API configuration.`
     );
   }
 

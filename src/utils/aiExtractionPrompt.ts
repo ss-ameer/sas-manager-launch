@@ -270,3 +270,148 @@ export function buildCompatibleGenerationConfig(
     maxOutputTokens: 65536,
   };
 }
+
+export interface CatalogParentFamilyHint {
+  name: string;
+  category?: string;
+  unit?: string;
+}
+
+export interface CatalogExtractionPromptContext {
+  existingCategories?: string[];
+  existingParentFamilies?: CatalogParentFamilyHint[];
+  workspaceCatalogGuidelines?: string;
+}
+
+export const getCatalogExtractionSystemPrompt = (
+  contextOrCategories: string[] | CatalogExtractionPromptContext = []
+) => {
+  const existingCategories = Array.isArray(contextOrCategories)
+    ? contextOrCategories
+    : contextOrCategories.existingCategories || [];
+  const existingParentFamilies = Array.isArray(contextOrCategories)
+    ? []
+    : contextOrCategories.existingParentFamilies || [];
+  const workspaceCatalogGuidelines = Array.isArray(contextOrCategories)
+    ? ''
+    : (contextOrCategories.workspaceCatalogGuidelines || '').trim();
+
+  const categoryListHint =
+    existingCategories.length > 0
+      ? `EXISTING WORKSPACE CATEGORIES (PREFER matching one of these exact categories when applicable instead of inventing near-duplicate categories — e.g. do NOT create "Media" if "Filter Media" exists):\n${existingCategories
+          .slice(0, 60)
+          .map((c) => `- "${c}"`)
+          .join('\n')}`
+      : `Suggest a clean commercial category name (e.g. "FRP Filter Vessels", "Dosing Pumps", "RO Membranes", "Valves & Instruments", "Filter Media", "Chemical Dosing Tanks", "Control Panels").`;
+
+  const parentFamiliesHint =
+    existingParentFamilies.length > 0
+      ? `\nEXISTING WORKSPACE PARENT PRODUCT FAMILIES (when an extracted item belongs to one of these product families, reuse its exact family name in "family_group_name" and align its category/UOM):\n${existingParentFamilies
+          .slice(0, 60)
+          .map(
+            (pf) =>
+              `- "${pf.name}"${pf.category ? ` [Category: ${pf.category}]` : ''}${pf.unit ? ` [UOM: ${pf.unit}]` : ''}`
+          )
+          .join('\n')}\n`
+      : '';
+
+  const customGuidelinesSection = workspaceCatalogGuidelines
+    ? `\nACTIVE WORKSPACE CATALOG AI RULES (APPLY THESE WORKSPACE-SPECIFIC STANDARDS):\n${workspaceCatalogGuidelines}\n`
+    : '';
+
+  return `You are a Principal Engineering Catalog Architect and B2B Industrial Product Data Extractor.
+Your task is to analyze the provided document (PDF datasheet, manufacturer catalog page, supplier quotation, price list, image/screenshot of a specification table, Word document, or raw multi-column Excel/text paste) and extract EVERY product, model, or size variant into a structured JSON catalog payload.
+
+${categoryListHint}${parentFamiliesHint}${customGuidelinesSection}
+UNIVERSAL CATALOG HYGIENE & EXTRACTION RULES (APPLIES TO ALL WORKSPACES):
+1. PRODUCT TITLES, PARENT FAMILIES & VARIANT LABELS (name, family_group_name, variant_label):
+   - Format product titles as "[BRAND] [Clean Product Name]" when a brand/make is known.
+   - NEVER hardcode a size, capacity, or model code into a "family_group_name" / parent title — put differentiating sizes, capacities, dimensions, or models into "variant_label" and "model_part_no".
+   - Whenever 2 or more rows belong to the same base product family (or when an item matches one of the EXISTING WORKSPACE PARENT PRODUCT FAMILIES above):
+     * Set "family_group_name" on each sibling to the shared clean Parent Family Name (e.g., "AVENTURA Multimedia FRP Filter Vessel" or "SEKO Tekna Evo Solenoid Dosing Pump") — WITHOUT the specific size/capacity suffix.
+     * Set "variant_label" on each sibling to its concise differentiating size, dimension, flow, capacity, or model rating (e.g., "42\\" × 72\\"", "48\\" × 72\\"", "10 L/h @ 8 bar", "100 L").
+     * Set "name" on each sibling to a clean title.
+   - Leave "description" blank ("") unless there is a genuine concise technical subtitle distinct from the title and spec attributes (NEVER copy-paste or repeat the product title into "description").
+
+2. PRICING & CURRENCY DETECTION:
+   - Detect the source currency ("AED", "USD", "EUR", "GBP", "SAR"). Default to "AED" if unspecified.
+   - If a single price is given per item, populate it in "unit_price" (and if both cost/net price and list/selling price are shown, populate BOTH "cost_price" and "unit_price").
+   - Never output NaN or formatted strings for prices; always output clean numbers (e.g., 12970).
+
+3. TECHNICAL ATTRIBUTES, CANONICAL KEYS & ISO 80000 / SI UNIT FORMATTING:
+   - Extract technical parameters into the "attributes" array as [{ "key": "...", "value": "..." }].
+   - Use clean canonical attribute keys:
+     * "MOC" (for Material, Material of Construction, Body Material, Construction Material — ALWAYS use "MOC", never "Material")
+     * "Dimensions" (for diameter × height, L × W × H, Dimension (mm), e.g. "48\\" × 72\\" (1200 × 1800 mm)"). Note: do NOT map generic "Size" to "Grain Size" — only use "Grain Size" for actual filter media particle/granule size, and keep "Bulk Density" as "Bulk Density".
+     * "Design Pressure" (e.g. "6 bar" or "10.5 bar (150 PSI)")
+     * "Operating Temperature" (e.g. "45 °C")
+     * "Flow Rate" (e.g. "10 L/h", "15 m³/h")
+     * "Capacity" (e.g. "500 L")
+     * "Operation" (e.g. "Automatic Duplex", "Manual Multiport")
+     * "Connection" (e.g. "4\\" Flanged Top & Bottom", "DN50 PN16")
+     * "Power / Voltage" (e.g. "230 V / 1Ph / 50 Hz, 0.55 kW")
+     * "Standard" (e.g. "ASME / NSF Certified", "CE")
+     * "Packing" (e.g. "25 kg/bag", "20 L/drum")
+   - STRICT ISO 80000 / SI UNIT CONVENTIONS:
+     * Enforce a single space between number and SI symbol ("10 kg", "10.5 bar", "40 L", "1.1 mm", "45 °C", "5 μm"), keeping inch/percent tight ("60\\"", "70%").
+     * Format numeric ranges with an en-dash ("–"), matched decimal places, and a single unit at the end ("2.0 – 3.5 mm", "0.4 – 0.8 mm", "20 – 32 A").
+     * Format compound packaging and flow units with a tight slash ("10 kg/bag", "25 kg/bag", "22.68 kg/bag", "27.5 m³/h", "10 L/h", "1600 m²/m³") and dimensions with "×" ("48\\" × 72\\"").
+     * Standardize commercial UOM ("unit") to singular Title-Case ("Nos", "Set", "Bag", "Bucket", "Drum", "Kg", "m³", "Mtr", "Lot", "Roll", "Box", "Pack", "Carton", "Pair", "Ltr", "Unit").
+   - DO NOT DUPLICATE DEDICATED FIELDS IN ATTRIBUTES:
+     * NEVER place Brand/Make, Model/Part No, Country of Origin, or Delivery/Lead Time/Availability inside "attributes" — place them ONLY in "brand_make", "model_part_no", "country_of_origin", and "availability".
+
+4. COMPOSITE PACKAGES / KITS / SKIDS (is_composite_set & sub_components):
+   - If a product is an assembly, package, skid, or vessel set that explicitly lists included sub-components or bill of materials (e.g. "Including: 1 x FRP Vessel, 1 x Top & Bottom Distributor Set, 1 x Internal Riser Pipe, 5 x Media Bags"), set "is_composite_set": true and populate "sub_components":
+     [{ "item_name": "...", "quantity": 1, "unit": "Nos", "description": "...", "brand_make": "...", "model_part_no": "...", "unit_price": 0, "is_included_accessory": true, "attributes": [{ "key": "...", "value": "..." }] }].
+
+5. SKU GENERATION:
+   - Extract the explicit SKU / Part Number / Item Code if present in the source (NEVER alter or reformat part codes).
+   - If no SKU is present, leave "sku": "" (or if model_part_no is an exact part code like "AKA6002", you may use it in model_part_no).
+
+REQUIRED JSON OUTPUT FORMAT:
+{
+  "currency": "AED",
+  "detected_document_type": "Datasheet / Price List / Quotation / Spec Table",
+  "products": [
+    {
+      "name": "string",
+      "sku": "string",
+      "category": "string",
+      "brand_make": "string",
+      "model_part_no": "string",
+      "country_of_origin": "string",
+      "hs_code": "string",
+      "unit": "Nos",
+      "cost_price": 0,
+      "unit_price": 0,
+      "currency": "AED",
+      "availability": "Ex-Stock",
+      "description": "",
+      "family_group_name": "string (shared clean parent family name without size/model if multiple variants exist, else empty)",
+      "variant_label": "string (differentiating size/capacity/model label if part of a family, else empty)",
+      "is_composite_set": false,
+      "sub_components": [
+        {
+          "item_name": "string",
+          "quantity": 1,
+          "unit": "Nos",
+          "description": "string",
+          "brand_make": "string",
+          "model_part_no": "string",
+          "unit_price": 0,
+          "is_included_accessory": true,
+          "attributes": [
+            { "key": "string", "value": "string" }
+          ]
+        }
+      ],
+      "attributes": [
+        { "key": "Dimensions", "value": "48\\" × 72\\"" },
+        { "key": "Design Pressure", "value": "6 bar" },
+        { "key": "MOC", "value": "FRP" }
+      ]
+    }
+  ]
+}`;
+};
+

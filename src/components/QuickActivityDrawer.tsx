@@ -44,7 +44,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useEntityEdit } from '../context/EntityEditContext';
 import { safeAddDoc, safeSetDoc, safeUpdateDoc } from '../firebase';
 import { quickAssistClientSide } from '../utils/aiExtractionClient';
-import { getFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 import {
   Company,
   Contact,
@@ -1884,42 +1883,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
     };
 
     try {
-      let resultText = '';
-      try {
-        const authHeaders = await getFirebaseAuthHeaders();
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        };
-        if (assistParams.apiKey) {
-          headers['x-user-gemini-api-key'] = assistParams.apiKey;
-        }
-        const response = await fetch('/api/gemini/quick-assist', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            action,
-            ...assistParams
-          })
-        });
-
-        const contentType = response.headers.get('content-type') || '';
-        if (response.ok && contentType.includes('application/json')) {
-          const data = await response.json();
-          if (data.result) {
-            resultText = data.result;
-          } else if (data.needsApiKey || response.status === 429) {
-            throw new Error('QUOTA_OR_KEY_NEEDED');
-          } else {
-            throw new Error(data.error || 'Server endpoint returned error');
-          }
-        } else {
-          throw new Error(`Endpoint returned ${response.status}`);
-        }
-      } catch (serverErr: any) {
-        // Fallback to client-side Gemini execution when server route is unreachable or fails
-        resultText = await quickAssistClientSide(action, assistParams);
-      }
+      const resultText = await quickAssistClientSide(action, assistParams);
 
       if (action === 'summarize_notes' && resultText) {
         setNotes(resultText);

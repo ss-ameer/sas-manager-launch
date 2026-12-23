@@ -125,6 +125,11 @@ import SaveToCatalogModal, {
 import { useEnquiryDisclosureState } from '../hooks/useEnquiryDisclosureState';
 import { EnquiryMetadataSummaryBar } from './enquiry/EnquiryMetadataSummaryBar';
 import { resolveDefaultCompositePricingMode } from '../utils/subComponentQty';
+import {
+  findBestCatalogMatchForLineItem,
+  buildStrictSkuAndPhotoPatch,
+  CatalogSmartMatchResult
+} from '../utils/catalogSmartMatch';
 
 interface LineItemTier3BMediaGridProps {
   index: number;
@@ -1135,10 +1140,12 @@ export default function EnquiryForm({
     setParentId(null);
     setRevisionNumber(0);
     setAiConfidence(null);
+    setDismissedCatalogSuggestions({});
   };
 
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [linkingLineIndex, setLinkingLineIndex] = useState<number | null>(null);
+  const [dismissedCatalogSuggestions, setDismissedCatalogSuggestions] = useState<Record<string, boolean>>({});
   const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogCategory, setCatalogCategory] = useState('All');
   const [catalogStockFilter, setCatalogStockFilter] = useState<'all' | 'in_stock' | 'low_stock'>('all');
@@ -1216,6 +1223,20 @@ export default function EnquiryForm({
       };
     });
   }, [products]);
+
+  const smartCatalogMatchesByIndex = React.useMemo<(CatalogSmartMatchResult | null)[]>(() => {
+    if (!Array.isArray(lineItems) || lineItems.length === 0 || !Array.isArray(products) || products.length === 0) {
+      return [];
+    }
+    return lineItems.map((li) => {
+      if (!li || li.product_id) return null;
+      const rawType = String(li.item_type || '').toLowerCase();
+      if (rawType === 'charge' || rawType === 'discount' || rawType === 'service' || rawType === 'fee') {
+        return null;
+      }
+      return findBestCatalogMatchForLineItem(li, products);
+    });
+  }, [lineItems, products]);
 
   const filteredCatalog = React.useMemo(() => {
     const q = catalogSearch.toLowerCase().trim();
@@ -8663,6 +8684,75 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                     <Link2 className="w-2.5 h-2.5 shrink-0" />
                                     <span>Link SKU</span>
                                   </button>
+                                  {(() => {
+                                    const suggestion = smartCatalogMatchesByIndex[index];
+                                    if (!suggestion) return null;
+                                    const rowKey = item.id || `row_${index}`;
+                                    const candidateId = suggestion.variant?.id
+                                      ? `${suggestion.product.id || ''}:${suggestion.variant.id}`
+                                      : suggestion.product.id || suggestion.matchedLabel;
+                                    const dismissKey = `${rowKey}:${candidateId}`;
+                                    if (dismissedCatalogSuggestions[dismissKey]) return null;
+
+                                    const displaySku = suggestion.variant?.sku || suggestion.product.sku;
+                                    const pillTitle = displaySku
+                                      ? `${suggestion.matchedLabel} [${displaySku}] (${suggestion.score}% match)`
+                                      : `${suggestion.matchedLabel} (${suggestion.score}% match)`;
+
+                                    return (
+                                      <span
+                                        className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-md text-[10px] bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-800/70 max-w-full min-w-0"
+                                        title={pillTitle}
+                                      >
+                                        <Sparkles className="w-2.5 h-2.5 text-indigo-500 shrink-0" />
+                                        <span className="truncate max-w-[160px] font-medium">
+                                          {suggestion.matchedLabel}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const strictPatch = buildStrictSkuAndPhotoPatch(
+                                              item,
+                                              suggestion.product,
+                                              suggestion.variant,
+                                              products
+                                            );
+                                            setLineItems((prev) =>
+                                              prev.map((li, i) =>
+                                                i === index ? { ...li, ...strictPatch } : li
+                                              )
+                                            );
+                                            if (triggerToast) {
+                                              const linkedSkuLabel =
+                                                strictPatch.sku || suggestion.matchedLabel;
+                                              triggerToast(
+                                                `Linked SKU ${linkedSkuLabel} & missing photo — quote price, qty & specs kept untouched.`,
+                                                'info'
+                                              );
+                                            }
+                                          }}
+                                          className="px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                                          title="Links SKU & missing product photo only — leaves quote price, qty, specs, included items & lead time 100% untouched"
+                                        >
+                                          Link SKU &amp; Photo
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setDismissedCatalogSuggestions((prev) => ({
+                                              ...prev,
+                                              [dismissKey]: true
+                                            }))
+                                          }
+                                          className="p-0.5 rounded text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-200 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 transition cursor-pointer shrink-0"
+                                          title="Dismiss catalog match suggestion"
+                                          aria-label="Dismiss catalog match suggestion"
+                                        >
+                                          <X className="w-2.5 h-2.5" />
+                                        </button>
+                                      </span>
+                                    );
+                                  })()}
                                   <button
                                     type="button"
                                     onClick={() => {
