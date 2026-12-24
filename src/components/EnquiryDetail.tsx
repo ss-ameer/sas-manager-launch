@@ -628,7 +628,7 @@ export default function EnquiryDetail({
             stock_reserved: true,
             stock_reserved_at: reservedNow
           }).catch(() => {});
-          await EnquiryRepository.save(updatedEnquiry);
+          await EnquiryRepository.saveLocalOnly(updatedEnquiry);
         }
         if (onStockUpdated) {
           onStockUpdated();
@@ -926,7 +926,7 @@ export default function EnquiryDetail({
               quote_ref_no: newRef,
               latest_quote_ref: newRef
             }).catch(() => {});
-            await EnquiryRepository.save(nextEnq).catch(() => {});
+            await EnquiryRepository.saveLocalOnly(nextEnq).catch(() => {});
           }
           if (onUpdateEnquiry) {
             onUpdateEnquiry(nextEnq);
@@ -953,7 +953,7 @@ export default function EnquiryDetail({
               value_aed: fallbackValue,
               quoted_amount: fallbackValue
             }).catch(() => {});
-            await EnquiryRepository.save(nextEnq).catch(() => {});
+            await EnquiryRepository.saveLocalOnly(nextEnq).catch(() => {});
           }
           if (onUpdateEnquiry) {
             onUpdateEnquiry(nextEnq);
@@ -981,12 +981,18 @@ export default function EnquiryDetail({
   };
 
   // Self-heal any enquiry whose quote_ref_no or latest_quote_ref was previously polluted with an auxiliary prefix (e.g. DO-TEST/10/2026/5-01-R1)
+  const selfHealedQuoteRefKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
+    if (!enquiry?.id || currentEnquiry?.id !== enquiry.id) return;
     const rawRef = currentEnquiry?.quote_ref_no || '';
     const rawLatest = (currentEnquiry as any)?.latest_quote_ref || '';
     const cleanRef = QuotationRepository.sanitizeCanonicalQuoteRef(rawRef);
     const cleanLatest = QuotationRepository.sanitizeCanonicalQuoteRef(rawLatest);
     if ((rawRef && cleanRef && rawRef !== cleanRef) || (rawLatest && cleanLatest && rawLatest !== cleanLatest)) {
+      const healKey = `${currentEnquiry.id}|${rawRef}|${rawLatest}`;
+      if (selfHealedQuoteRefKeysRef.current.has(healKey)) return;
+      selfHealedQuoteRefKeysRef.current.add(healKey);
+
       const nextQuoteRef = cleanRef || cleanLatest;
       const sanitizedEnq: Enquiry = {
         ...currentEnquiry,
@@ -1007,7 +1013,7 @@ export default function EnquiryDetail({
           quote_ref_no: nextQuoteRef,
           latest_quote_ref: cleanLatest || nextQuoteRef
         }).catch(() => {});
-        EnquiryRepository.save(sanitizedEnq).catch(() => {});
+        EnquiryRepository.saveLocalOnly(sanitizedEnq).catch(() => {});
       }
       if (onUpdateEnquiry) {
         onUpdateEnquiry(sanitizedEnq);
@@ -1018,7 +1024,7 @@ export default function EnquiryDetail({
         );
       }
     }
-  }, [currentEnquiry?.id, currentEnquiry?.quote_ref_no]);
+  }, [enquiry?.id, currentEnquiry?.id, currentEnquiry?.quote_ref_no, (currentEnquiry as any)?.latest_quote_ref]);
 
   // Load Workspace Document Profile for quotation rendering
   useEffect(() => {
@@ -2152,7 +2158,7 @@ export default function EnquiryDetail({
         stock_reserved_at: stockReservedAt,
         updatedAt: nowIso
       });
-      await EnquiryRepository.save(updatedEnquiry).catch(() => {});
+      await EnquiryRepository.saveLocalOnly(updatedEnquiry).catch(() => {});
 
       setCurrentEnquiry(updatedEnquiry);
       if (setEnquiries) {
@@ -2633,7 +2639,7 @@ export default function EnquiryDetail({
             await safeUpdateDoc('enquiries', currentEnquiry.id, {
               attachments: updatedAttachments.length > 0 ? updatedAttachments : []
             });
-            await EnquiryRepository.save(updatedEnquiry).catch(() => {});
+            await EnquiryRepository.saveLocalOnly(updatedEnquiry).catch(() => {});
           }
 
           setCurrentEnquiry(updatedEnquiry);
@@ -3123,7 +3129,7 @@ export default function EnquiryDetail({
       }
 
       await safeUpdateDoc('enquiries', currentEnquiry.id, updatedPayload);
-      await EnquiryRepository.save(updatedEnquiry);
+      await EnquiryRepository.saveLocalOnly(updatedEnquiry);
 
       if (quotations.length > 0) {
         const draftQuotes = quotations.filter(
@@ -3347,7 +3353,7 @@ export default function EnquiryDetail({
           line_items: stripCatalogRedundantLineItemMedia(updatedItems, products),
           updatedAt: updatedEnq.updatedAt
         });
-        await EnquiryRepository.save(updatedEnq, activeWorkspace?.id);
+        await EnquiryRepository.saveLocalOnly(updatedEnq, activeWorkspace?.id);
         // Also update any active Draft quotations for this enquiry
         const draftQuotes = quotations.filter(
           (q) =>
@@ -3856,7 +3862,7 @@ export default function EnquiryDetail({
         ...updatedPatch,
         sn: currentEnquiry.sn // Explicitly retain the exact same S/N (#26)
       };
-      await EnquiryRepository.save(updatedEnquiryRecord).catch(() => {});
+      await EnquiryRepository.saveLocalOnly(updatedEnquiryRecord).catch(() => {});
       setCurrentEnquiry(updatedEnquiryRecord);
       if (onUpdateEnquiry) onUpdateEnquiry(updatedEnquiryRecord);
       if (setEnquiries) {
@@ -4192,7 +4198,7 @@ export default function EnquiryDetail({
       };
       await safeUpdateDoc('enquiries', enquiryId, patch);
       const updatedEnquiry: Enquiry = { ...currentEnquiry, ...patch };
-      await EnquiryRepository.save(updatedEnquiry).catch(() => {});
+      await EnquiryRepository.saveLocalOnly(updatedEnquiry).catch(() => {});
       setCurrentEnquiry(updatedEnquiry);
       if (onUpdateEnquiry) onUpdateEnquiry(updatedEnquiry);
       if (setEnquiries) {
@@ -4364,7 +4370,7 @@ export default function EnquiryDetail({
       };
       await safeUpdateDoc('enquiries', enquiryId, patch);
       const updatedEnquiry: Enquiry = { ...currentEnquiry, ...patch };
-      await EnquiryRepository.save(updatedEnquiry).catch(() => {});
+      await EnquiryRepository.saveLocalOnly(updatedEnquiry).catch(() => {});
       setCurrentEnquiry(updatedEnquiry);
       if (onUpdateEnquiry) onUpdateEnquiry(updatedEnquiry);
       if (setEnquiries) {
@@ -4489,7 +4495,7 @@ export default function EnquiryDetail({
       };
       await safeUpdateDoc('enquiries', enquiryId, patch);
       const updatedEnquiry: Enquiry = { ...currentEnquiry, ...patch };
-      await EnquiryRepository.save(updatedEnquiry).catch(() => {});
+      await EnquiryRepository.saveLocalOnly(updatedEnquiry).catch(() => {});
       setCurrentEnquiry(updatedEnquiry);
       if (onUpdateEnquiry) onUpdateEnquiry(updatedEnquiry);
       if (setEnquiries) {
@@ -4920,7 +4926,7 @@ export default function EnquiryDetail({
 
     try {
       await safeUpdateDoc('enquiries', enquiryId, patch);
-      await EnquiryRepository.save(updatedEnq, activeWorkspace?.id);
+      await EnquiryRepository.saveLocalOnly(updatedEnq, activeWorkspace?.id);
       await recordAuditLog({
         document_id: enquiryId,
         entity_type: 'enquiry',
@@ -4986,7 +4992,7 @@ export default function EnquiryDetail({
           ...finalRollbackPayload,
           id: enquiry.id!
         };
-        await EnquiryRepository.save(rolledBackEnquiry, currentWsId).catch(() => {});
+        await EnquiryRepository.saveLocalOnly(rolledBackEnquiry, currentWsId).catch(() => {});
         setCurrentEnquiry(rolledBackEnquiry);
         if (onUpdateEnquiry) {
           onUpdateEnquiry(rolledBackEnquiry);
@@ -10913,7 +10919,7 @@ export default function EnquiryDetail({
               line_items: nextItems,
               updatedAt: updatedEnq.updatedAt
             });
-            await EnquiryRepository.save(updatedEnq);
+            await EnquiryRepository.saveLocalOnly(updatedEnq);
           }}
         />
       )}

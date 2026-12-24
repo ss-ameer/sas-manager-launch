@@ -1,10 +1,9 @@
 import { Product, Salesperson, Workspace, DropdownOption, AuditLog } from '../../types';
 import { syncEngine } from '../SyncEngine';
 import { getFromLocalStore, saveToLocalStore } from '../db';
-import { safeGetDocs, safeSetDoc } from '../../firebase';
+import { safeGetDocs } from '../../firebase';
 import { where } from 'firebase/firestore';
 import {
-  hasInlineBase64Payload,
   sanitizeFirestorePayload,
   rehydrateDocumentBlobsSync,
   rehydrateDocumentBlobsFromLocal
@@ -187,38 +186,7 @@ export class MetadataRepository {
         return this.filterProductsForWorkspace(existingAll, workspaceId);
       }
 
-      const compactionFlagKey = `sas_enterprise_4kib_compacted_products_v1_${workspaceId || 'all'}`;
-      const hasCompacted =
-        typeof window !== 'undefined' &&
-        window.localStorage?.getItem(compactionFlagKey) === 'true';
-      const oversizedProductsToCompact: Array<{ id: string; rawData: any }> = [];
-
-      const docs = snap.docs.map((d) => {
-        const rawData = d.data();
-        if (!hasCompacted && rawData && !rawData.is_deleted && hasInlineBase64Payload(rawData)) {
-          oversizedProductsToCompact.push({ id: d.id, rawData });
-        }
-        return this.normalizeProduct({ id: d.id, ...rawData });
-      });
-
-      if (!hasCompacted && typeof window !== 'undefined') {
-        try {
-          window.localStorage?.setItem(compactionFlagKey, 'true');
-        } catch (_) {}
-        if (oversizedProductsToCompact.length > 0) {
-          let compIdx = 0;
-          const scheduleNext = () => {
-            if (compIdx >= oversizedProductsToCompact.length) return;
-            const { id: docId, rawData } = oversizedProductsToCompact[compIdx++];
-            try {
-              const compacted = sanitizeFirestorePayload({ ...rawData, id: docId });
-              safeSetDoc('products', docId, compacted).catch(() => {});
-            } catch (_) {}
-            setTimeout(scheduleNext, 500);
-          };
-          setTimeout(scheduleNext, 500);
-        }
-      }
+      const docs = snap.docs.map((d) => this.normalizeProduct({ id: d.id, ...d.data() }));
 
       // Rehydrate any IndexedDB-backed product blobs before persisting to cache and returning
       const rehydratedDocs = await Promise.all(

@@ -38,7 +38,7 @@ export class CompanyRepository {
     }
   }
 
-  public static async saveCompany(company: Company): Promise<void> {
+  public static async saveCompanyLocalOnly(company: Company): Promise<{ prevCompany: Company | null; prevName: string; newName: string }> {
     const current = await this.getCompaniesLocal();
     const idx = current.findIndex((item) => item.id === company.id);
     const prevCompany = idx >= 0 ? current[idx] : null;
@@ -53,11 +53,42 @@ export class CompanyRepository {
       updated = [company, ...current];
     }
     await this.saveCompaniesLocalCache(updated);
+    return { prevCompany, prevName, newName };
+  }
+
+  public static async saveCompany(company: Company): Promise<void> {
+    const { prevCompany, prevName, newName } = await this.saveCompanyLocalOnly(company);
     await syncEngine.enqueue('companies', 'set', company.id, company);
 
     // Only cascade-update call_logs and activity_logs when an existing company's name actually changed
     if (company.id && prevCompany && prevName && newName && prevName !== newName) {
       await this.cascadeUpdateCallLogsCompanyName(company.id, newName);
+    }
+  }
+
+  public static async updateCompanyLocalOnly(companyId: string, companyData: Partial<Company>): Promise<void> {
+    const current = await this.getCompaniesLocal();
+    const idx = current.findIndex((item) => item.id === companyId);
+    let companyToSave: Company;
+
+    if (idx >= 0) {
+      companyToSave = {
+        ...current[idx],
+        ...companyData,
+        id: companyId,
+        updatedAt: new Date().toISOString()
+      };
+    } else {
+      companyToSave = {
+        ...companyData,
+        id: companyId,
+        updatedAt: new Date().toISOString()
+      } as Company;
+    }
+
+    const { prevCompany, prevName, newName } = await this.saveCompanyLocalOnly(companyToSave);
+    if (companyId && prevCompany && prevName && newName && prevName !== newName) {
+      await this.cascadeUpdateCallLogsCompanyName(companyId, newName);
     }
   }
 
@@ -132,7 +163,7 @@ export class CompanyRepository {
 
     if (compChanged) {
       updatedComp.updatedAt = new Date().toISOString();
-      await this.saveCompany(updatedComp);
+      await this.saveCompanyLocalOnly(updatedComp);
       try {
         await safeSetDoc('companies', companyId, updatedComp);
       } catch (err) {
@@ -215,10 +246,6 @@ export class CompanyRepository {
             });
 
             for (const docSnap of affectedDocs) {
-              await syncEngine.enqueue(colName as any, 'update', docSnap.id, {
-                company_name: newCompanyName,
-                updatedAt: nowIso
-              });
               try {
                 await safeUpdateDoc(colName, docSnap.id, {
                   company_name: newCompanyName,
@@ -309,7 +336,7 @@ export class CompanyRepository {
     }
   }
 
-  public static async saveContact(contact: Contact): Promise<void> {
+  public static async saveContactLocalOnly(contact: Contact): Promise<void> {
     const current = await this.getContactsLocal();
     const idx = current.findIndex((item) => item.id === contact.id);
     let updated: Contact[];
@@ -321,6 +348,10 @@ export class CompanyRepository {
       updated = [contact, ...current];
     }
     await this.saveContactsLocalCache(updated);
+  }
+
+  public static async saveContact(contact: Contact): Promise<void> {
+    await this.saveContactLocalOnly(contact);
     await syncEngine.enqueue('contacts', 'set', contact.id, contact);
   }
 

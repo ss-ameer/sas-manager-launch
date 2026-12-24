@@ -21,7 +21,6 @@ import {
   offloadDataUriToLocalStore,
   rehydrateDocumentBlobsSync,
   rehydrateDocumentBlobsFromLocal,
-  hasInlineBase64Payload,
   INLINE_DATA_URI_MAX_BYTES
 } from '../attachmentStorage';
 import { sanitizePresetDynamicTemplate } from '../../utils/quotationTokenResolver';
@@ -2986,18 +2985,9 @@ export class QuotationRepository {
             const remoteQuotes: Quotation[] = [];
             const remoteIds = new Set<string>();
             const deletedIds = new Set<string>();
-            const oversizedDocsToCompact: Array<{ id: string; rawData: any }> = [];
-            const compactionFlagKey = `sas_enterprise_4kib_compacted_quotes_v1_${wsId}`;
-            const hasCompacted =
-              typeof window !== 'undefined' &&
-              window.localStorage?.getItem(compactionFlagKey) === 'true';
 
             snap.docs.forEach((d) => {
-              const rawData = d.data();
-              if (!hasCompacted && rawData && !rawData.is_deleted && hasInlineBase64Payload(rawData)) {
-                oversizedDocsToCompact.push({ id: d.id, rawData });
-              }
-              const item = this.docToQuotation(d.id, rawData);
+              const item = this.docToQuotation(d.id, d.data());
               const itemWsId = item.workspace_id || item.workspaceId;
               if (!itemWsId || itemWsId === wsId) {
                 if (item.is_deleted) {
@@ -3008,29 +2998,6 @@ export class QuotationRepository {
                 }
               }
             });
-
-            // One-time background compaction of bloated Base64 docs staggered at 500ms intervals (zero UI freeze)
-            if (!hasCompacted && typeof window !== 'undefined') {
-              try {
-                window.localStorage?.setItem(compactionFlagKey, 'true');
-              } catch (_) {}
-              if (oversizedDocsToCompact.length > 0) {
-                let compIdx = 0;
-                const scheduleNext = () => {
-                  if (compIdx >= oversizedDocsToCompact.length) return;
-                  const { id: docId, rawData } = oversizedDocsToCompact[compIdx++];
-                  try {
-                    const compacted = this.sanitizePayloadForFirestoreLimit(
-                      { ...rawData, id: docId },
-                      48000
-                    );
-                    safeSetDoc('quotations', docId, compacted).catch(() => {});
-                  } catch (_) {}
-                  setTimeout(scheduleNext, 500);
-                };
-                setTimeout(scheduleNext, 500);
-              }
-            }
 
             try {
               const local = (await getFromLocalStore<Quotation>(this.QUOTATIONS_STORE)) || [];

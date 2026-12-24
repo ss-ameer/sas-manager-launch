@@ -232,13 +232,11 @@ export class EnquiryRepository {
     }
   }
 
-  public static async save(enquiry: Enquiry, currentActiveWorkspaceId?: string): Promise<void> {
+  public static async saveLocalOnly(enquiry: Enquiry, currentActiveWorkspaceId?: string): Promise<void> {
     if (currentActiveWorkspaceId) {
-      // Forcefully override and append workspace_id & workspaceId to mutation payload right before saving
       enquiry.workspace_id = currentActiveWorkspaceId;
       enquiry.workspaceId = currentActiveWorkspaceId;
     }
-    // 1. Optimistic write to local storage cache
     const current = await this.getAllLocal();
     const idx = current.findIndex((item) => item.id === enquiry.id);
     let updated: Enquiry[];
@@ -250,6 +248,11 @@ export class EnquiryRepository {
       updated = [enquiry, ...current];
     }
     await this.saveLocalCache(updated);
+  }
+
+  public static async save(enquiry: Enquiry, currentActiveWorkspaceId?: string): Promise<void> {
+    // 1. Optimistic write to local storage cache
+    await this.saveLocalOnly(enquiry, currentActiveWorkspaceId);
 
     // 2. Enqueue mutation for background Firestore batch flush
     await syncEngine.enqueue('enquiries', 'set', enquiry.id, enquiry);
@@ -308,7 +311,7 @@ export class EnquiryRepository {
     await safeUpdateDoc('enquiries', enquiryId, patch).catch((err) => {
       console.warn('[EnquiryRepository] safeUpdateDoc notice on syncAcceptedQuotation:', err);
     });
-    await this.save(updated);
+    await this.saveLocalOnly(updated);
     return updated;
   }
 
@@ -359,7 +362,7 @@ export class EnquiryRepository {
     await safeUpdateDoc('enquiries', enquiryId, patch).catch((err) => {
       console.warn('[EnquiryRepository] safeUpdateDoc notice on syncDeclinedQuotation:', err);
     });
-    await this.save(updated);
+    await this.saveLocalOnly(updated);
     return updated;
   }
 
@@ -515,8 +518,8 @@ export class EnquiryRepository {
       updatedAt: new Date().toISOString()
     };
 
-    // 1. Optimistic write to local cache and enqueue to syncEngine
-    await this.save(updatedEnquiry);
+    // 1. Optimistic write to local cache only (cloud update happens atomically below)
+    await this.saveLocalOnly(updatedEnquiry);
 
     // Also update localStorage 'omni_enquiries' cache if present
     try {
@@ -558,18 +561,19 @@ export class EnquiryRepository {
       const docRef = doc(db, 'enquiries', targetId);
       await updateDoc(docRef, cloudPayload);
     } catch (directErr: any) {
-      console.warn('[EnquiryRepository] Direct atomic updateDoc failed, attempting safeSetDoc fallback:', directErr);
-      try {
-        // Fallback: safeSetDoc with merge
-        await safeSetDoc('enquiries', targetId, cloudPayload, { merge: true });
-      } catch (fallbackErr: any) {
-        console.error('[EnquiryRepository] Cloud collaborator update failed on enquiries:', fallbackErr);
-        throw fallbackErr;
-      }
-
-      // If it failed because of permission-denied, propagate to caller
+      // If it failed because of permission-denied, propagate immediately without retrying
       if (directErr && (directErr.code === 'permission-denied' || directErr.message?.includes('permission-denied'))) {
         throw new Error('Permission denied: You do not have permission to update collaborators on this enquiry in Firestore.');
+      }
+
+      const isNotFound =
+        directErr?.code === 'not-found' ||
+        String(directErr?.message || '').includes('No document to update');
+      if (isNotFound) {
+        await safeSetDoc('enquiries', targetId, cloudPayload, { merge: true });
+      } else {
+        console.warn('[EnquiryRepository] Direct atomic updateDoc failed, deferring to syncEngine:', directErr);
+        await syncEngine.enqueue('enquiries', 'update', targetId, cloudPayload);
       }
     }
 

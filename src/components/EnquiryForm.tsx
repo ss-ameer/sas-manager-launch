@@ -5608,9 +5608,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
           await safeUpdateDoc('enquiries', enquiryToEdit.id, payload);
         }
 
-        // Persist to EnquiryRepository and local cache so onSnapshot and local cache remain in sync
+        // Persist to local cache only (cloud update already executed via safeUpdateDoc above)
         try {
-          await EnquiryRepository.save(updatedDoc, activeWorkspace?.id);
+          await EnquiryRepository.saveLocalOnly(updatedDoc, activeWorkspace?.id);
         } catch (repoErr) {
           console.warn('Failed to save updated enquiry to EnquiryRepository:', repoErr);
         }
@@ -5970,7 +5970,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         };
 
         try {
-          await EnquiryRepository.save(newDoc, activeWorkspace?.id);
+          await EnquiryRepository.saveLocalOnly(newDoc, activeWorkspace?.id);
         } catch (repoErr) {
           console.warn('Failed to save new enquiry to EnquiryRepository:', repoErr);
         }
@@ -8054,7 +8054,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                                   updatedAt: new Date().toISOString()
                                                 };
                                                 await safeUpdateDoc('companies', selectedComp.id, patch);
-                                                await CompanyRepository.updateCompany(
+                                                await CompanyRepository.updateCompanyLocalOnly(
                                                   selectedComp.id,
                                                   patch
                                                 ).catch(() => {});
@@ -8170,7 +8170,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                                 updatedAt: new Date().toISOString()
                                               };
                                               await safeUpdateDoc('companies', selectedComp.id, patch);
-                                              await CompanyRepository.updateCompany(
+                                              await CompanyRepository.updateCompanyLocalOnly(
                                                 selectedComp.id,
                                                 patch
                                               ).catch(() => {});
@@ -11429,7 +11429,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                         updatedAt: new Date().toISOString()
                       };
                       await safeUpdateDoc('companies', companyId, updatePayload);
-                      await CompanyRepository.updateCompany(companyId, updatePayload).catch(() => {});
+                      await CompanyRepository.updateCompanyLocalOnly(companyId, updatePayload).catch(() => {});
                       await logAudit(companyId, 'company', 'update', null, updatePayload, []);
                       
                       if (setCompanies) {
@@ -11498,7 +11498,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                     await logAudit(docId.id, 'company', 'create', null, newCompPayload, []);
 
                     const newCompObj: Company = { id: docId.id, canonical_name: display_name, ...newCompPayload };
-                    await CompanyRepository.saveCompany(newCompObj).catch(() => {});
+                    await CompanyRepository.saveCompanyLocalOnly(newCompObj).catch(() => {});
 
                     if (setCompanies) {
                       setCompanies((prev) => [newCompObj, ...prev.filter((c) => c.id !== docId.id)]);

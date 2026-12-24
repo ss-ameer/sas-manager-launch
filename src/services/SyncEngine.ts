@@ -1,4 +1,4 @@
-import { db, auth, cleanUndefined, safeGetDocs, safeSetDoc, safeDeleteDoc, safeAddDoc, isQuotaCircuitBroken, resetQuotaCircuitBreaker } from '../firebase';
+import { db, auth, cleanUndefined, safeGetDocs, safeSetDoc, safeDeleteDoc, safeAddDoc, isQuotaCircuitBroken, resetQuotaCircuitBreaker, tripQuotaCircuitBreaker, isNonRetryableFirestoreError } from '../firebase';
 import { doc, setDoc, updateDoc, deleteDoc, where } from 'firebase/firestore';
 import { enqueueLocalMutation, getPendingMutations, removeLocalMutation, MutationItem } from './db';
 import { sanitizeFirestorePayload } from './attachmentStorage';
@@ -18,6 +18,7 @@ class SyncEngine {
   private lastError: string | null = null;
   private listeners: Set<SyncListener> = new Set();
   private timer: any = null;
+  private nextRetryAtMap: Map<string, number> = new Map();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -133,9 +134,15 @@ class SyncEngine {
     this.notify();
 
     try {
+      const now = Date.now();
       // Process items sequentially to guarantee order per entity
       for (const item of queue) {
-        if (!this.isOnline) break;
+        if (!this.isOnline || isQuotaCircuitBroken()) break;
+
+        const nextRetryAt = this.nextRetryAtMap.get(item.id) || 0;
+        if (nextRetryAt > now) {
+          continue;
+        }
 
         try {
           const payload = item.payload ? cleanUndefined(sanitizeFirestorePayload(item.payload)) : item.payload;
@@ -150,24 +157,42 @@ class SyncEngine {
 
           // Successfully synchronized to Firestore
           await removeLocalMutation(item.id);
+          this.nextRetryAtMap.delete(item.id);
           this.lastSyncedAt = new Date();
           this.lastError = null;
         } catch (err: any) {
+          this.lastError = err?.message || 'Sync error occurred';
+
+          // Immediately drop non-retryable errors (permission-denied, invalid-argument, unauthenticated)
+          if (isNonRetryableFirestoreError(err)) {
+            console.error(`[SyncEngine] Dropping non-retryable mutation ${item.id} (${item.entity}:${item.action}):`, err?.code || err?.message);
+            await removeLocalMutation(item.id);
+            this.nextRetryAtMap.delete(item.id);
+            continue;
+          }
+
+          const errCode = String(err?.code || '').toLowerCase();
+          const errMsg = String(err?.message || '').toLowerCase();
+          if (errCode === 'resource-exhausted' || errMsg.includes('resource-exhausted') || errMsg.includes('quota')) {
+            tripQuotaCircuitBreaker(60_000);
+          }
+
           if (!item.retryCount) {
             console.debug(`[SyncEngine] Deferred sync for ${item.id} (${item.entity}:${item.action}) to local queue.`);
           }
-          
-          item.retryCount = (item.retryCount || 0) + 1;
-          this.lastError = err?.message || 'Sync error occurred';
 
-          // If item fails repeatedly with non-retryable error, drop or persist updated retryCount
+          item.retryCount = (item.retryCount || 0) + 1;
+
           if (item.retryCount > 10) {
             console.error(`[SyncEngine] Dropping un-syncable mutation ${item.id} after 10 attempts.`);
             await removeLocalMutation(item.id);
+            this.nextRetryAtMap.delete(item.id);
           } else {
+            const backoffMs = Math.min(60_000, 5_000 * Math.pow(2, item.retryCount - 1));
+            this.nextRetryAtMap.set(item.id, Date.now() + backoffMs);
             await enqueueLocalMutation(item);
           }
-          break; // Stop loop and retry in next cycle
+          break; // Stop loop and retry after backoff
         }
       }
     } finally {

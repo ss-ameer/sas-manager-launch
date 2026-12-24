@@ -61,7 +61,7 @@ import { recordAuditLog } from './utils/auditLogger';
 import { isAdmin, getUserWorkspaceRole, getEffectiveWorkspaceRole, isSuperAdmin, isUserInWorkspace, canAccessEnquiry, isActivityAttributedToUser, canUserViewActivity } from './utils/permissions';
 import { SYSTEM_CALL_STATUSES, SYSTEM_CALL_OUTCOMES, SYSTEM_CALL_PURPOSES, SYSTEM_COMPANY_RELATIONSHIPS, SYSTEM_COMPANY_TEMPERATURES, SYSTEM_RELATIONSHIP_COLORS, SYSTEM_TEMPERATURE_COLORS, normalizeOptionName, healDropdownOptions, normalizeCompany, normalizeContact, normalizeEnquiry, normalizeCallLog } from './utils/defaults';
 import { deduplicateList } from './utils/deduplicator';
-import { rehydrateDocumentBlobsSync, hasInlineBase64Payload, sanitizeFirestorePayload } from './services/attachmentStorage';
+import { rehydrateDocumentBlobsSync } from './services/attachmentStorage';
 import { QuotationRepository } from './services/repositories/QuotationRepository';
 import { ProcurementRepository } from './services/repositories/ProcurementRepository';
 
@@ -216,7 +216,13 @@ export default function App() {
     }
   });
 
+  const [companiesHydrated, setCompaniesHydrated] = useState<boolean>(false);
+  const [salespersonsHydrated, setSalespersonsHydrated] = useState<boolean>(false);
+
   const setActiveWorkspaceId = (id: string) => {
+    if (id !== activeWorkspaceId) {
+      setCompaniesHydrated(false);
+    }
     setActiveWorkspaceIdState(id);
     localStorage.setItem(WORKSPACE_STORAGE_KEY, id);
     localStorage.setItem('last_active_workspace_id', id);
@@ -1071,7 +1077,7 @@ export default function App() {
   }, [activeWorkspace?.id, isDefaultWorkspace, salespersons]);
 
   useEffect(() => {
-    if (!user || !activeWorkspace?.id) return;
+    if (authLoading || !workspaceSelectionSettled || !salespersonsHydrated || !user || !activeWorkspace?.id) return;
 
     const wsId = activeWorkspace.id;
     const userUid = user.uid;
@@ -1157,12 +1163,12 @@ export default function App() {
     safeSetDoc('salespersons', spDocId, newSalespersonDoc, { merge: true }).catch((err) => {
       console.warn('Silent auto-provisioning salesperson error:', err);
     });
-  }, [user, activeWorkspace?.id, salespersons, isDefaultWorkspace]);
+  }, [authLoading, workspaceSelectionSettled, salespersonsHydrated, user, activeWorkspace?.id, salespersons, isDefaultWorkspace]);
 
   // Auto-merge duplicate salesperson records in the active workspace on load
   const autoDedupedWsRef = React.useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!activeWorkspace?.id || salespersons.length <= 1) return;
+    if (authLoading || !workspaceSelectionSettled || !salespersonsHydrated || !activeWorkspace?.id || salespersons.length <= 1) return;
     const wsId = activeWorkspace.id;
     const wsReps = salespersons.filter((s) => (s.workspace_id || (s as any).workspaceId) === wsId);
     const seenNames = new Set<string>();
@@ -1179,12 +1185,23 @@ export default function App() {
       autoDedupedWsRef.current.add(`${wsId}_${wsReps.length}`);
       deduplicateWorkspaceSalespersons(true).catch(() => {});
     }
-  }, [activeWorkspace?.id, salespersons, deduplicateWorkspaceSalespersons]);
+  }, [authLoading, workspaceSelectionSettled, salespersonsHydrated, activeWorkspace?.id, salespersons, deduplicateWorkspaceSalespersons]);
 
   // Auto-Registration & Self-Healing: Register Active Workspace as an Internal Company if not exists
   const isAutoProvisioningInternalCompanyRef = React.useRef(false);
+  const autoProvisionedInternalWsRef = React.useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!activeWorkspace?.id || !user || isAutoProvisioningInternalCompanyRef.current) return;
+    if (
+      authLoading ||
+      !workspaceSelectionSettled ||
+      !companiesHydrated ||
+      !activeWorkspace?.id ||
+      !user ||
+      isAutoProvisioningInternalCompanyRef.current ||
+      autoProvisionedInternalWsRef.current.has(activeWorkspace.id)
+    ) {
+      return;
+    }
 
     const currentWsId = activeWorkspace.id;
     const wsName = (activeWorkspace.name || 'Our Workspace').trim();
@@ -1202,6 +1219,8 @@ export default function App() {
       }
       return false;
     });
+
+    autoProvisionedInternalWsRef.current.add(currentWsId);
 
     if (!existingInternal) {
       isAutoProvisioningInternalCompanyRef.current = true;
@@ -1244,7 +1263,7 @@ export default function App() {
           isAutoProvisioningInternalCompanyRef.current = false;
         });
     }
-  }, [activeWorkspace?.id, activeWorkspace?.name, companies, user]);
+  }, [authLoading, workspaceSelectionSettled, companiesHydrated, activeWorkspace?.id, activeWorkspace?.name, companies, user]);
 
   useEffect(() => {
     if (toast) {
@@ -1785,6 +1804,7 @@ export default function App() {
       return;
     }
 
+    setCompaniesHydrated(false);
     const currentWsId = activeWorkspaceId;
 
     // Call Logs - Partitioned by active workspace (capped at 150 with NO orderBy to avoid composite indexes)
@@ -1830,9 +1850,11 @@ export default function App() {
         setLocalCache('omni_companies', clean);
         return clean;
       });
+      setCompaniesHydrated(true);
     }, (error) => {
       console.warn("Companies snapshot listener error (Quota/Offline):", error);
       setCompanies(getLocalCache<Company[]>('omni_companies', []).map((c) => normalizeCompany(c, currentWsId)));
+      setCompaniesHydrated(true);
     });
 
     // Contacts - Partitioned by active workspace
@@ -1852,38 +1874,7 @@ export default function App() {
     // Enquiries - Partitioned by active workspace (sorted in-memory by sn to avoid composite indexes)
     const enqQuery = query(collection(db, 'enquiries'), where('workspace_id', '==', currentWsId));
     refs.enquiries = onSnapshot(enqQuery, (snap) => {
-      const compactionFlagKey = `sas_enterprise_4kib_compacted_v1_${currentWsId}`;
-      const hasCompacted =
-        typeof window !== 'undefined' &&
-        window.localStorage?.getItem(compactionFlagKey) === 'true';
-      const oversizedEnquiriesToCompact: Array<{ id: string; rawData: any }> = [];
-
-      const list = snap.docs.map((d) => {
-        const rawData = d.data();
-        if (!hasCompacted && rawData && !rawData.is_deleted && hasInlineBase64Payload(rawData)) {
-          oversizedEnquiriesToCompact.push({ id: d.id, rawData });
-        }
-        return normalizeEnquiry({ id: d.id, ...rawData }, currentWsId);
-      });
-
-      if (!hasCompacted && typeof window !== 'undefined') {
-        try {
-          window.localStorage?.setItem(compactionFlagKey, 'true');
-        } catch (_) {}
-        if (oversizedEnquiriesToCompact.length > 0) {
-          let compIdx = 0;
-          const scheduleNext = () => {
-            if (compIdx >= oversizedEnquiriesToCompact.length) return;
-            const { id: docId, rawData } = oversizedEnquiriesToCompact[compIdx++];
-            try {
-              const compacted = sanitizeFirestorePayload({ ...rawData, id: docId });
-              safeSetDoc('enquiries', docId, compacted).catch(() => {});
-            } catch (_) {}
-            setTimeout(scheduleNext, 500);
-          };
-          setTimeout(scheduleNext, 500);
-        }
-      }
+      const list = snap.docs.map((d) => normalizeEnquiry({ id: d.id, ...d.data() }, currentWsId));
 
       list.sort((a, b) => (a.sn || 0) - (b.sn || 0));
       setEnquiries((prev) => {
@@ -1925,6 +1916,7 @@ export default function App() {
     const lastSpFetch = parseInt(localStorage.getItem('omni_salespersons_fetched_at') || '0', 10);
     if (lastSpFetch > 0 && Date.now() - lastSpFetch < STATIC_TTL_MS) {
       setSalespersons(cachedSalespersons.length > 0 ? cachedSalespersons : INITIAL_SALESPERSONS);
+      setSalespersonsHydrated(true);
     } else {
       safeGetDocs('salespersons')
         .then((snap) => {
@@ -1936,10 +1928,12 @@ export default function App() {
               localStorage.setItem('omni_salespersons_fetched_at', String(Date.now()));
             } catch (_) {}
           }
+          setSalespersonsHydrated(true);
         })
         .catch((error) => {
           console.warn("Salespersons fetch notice (Quota/Offline):", error);
           setSalespersons(cachedSalespersons.length > 0 ? cachedSalespersons : INITIAL_SALESPERSONS);
+          setSalespersonsHydrated(true);
         });
     }
 

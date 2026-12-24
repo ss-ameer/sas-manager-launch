@@ -14,7 +14,6 @@ import {
   WorkspaceStorageSettings,
   rehydrateDocumentBlobsSync,
   rehydrateDocumentBlobsFromLocal,
-  hasInlineBase64Payload,
   sanitizeFirestorePayload
 } from '../attachmentStorage';
 
@@ -272,44 +271,16 @@ export class ProcurementRepository {
 
     try {
       const snap = await safeGetDocs(SUPPLIER_BILLS_COLLECTION, where('workspace_id', '==', wsId));
-      const oversizedBillsToCompact: Array<{ id: string; rawData: any }> = [];
-      const compactionFlagKey = `sas_enterprise_4kib_compacted_bills_v1_${wsId}`;
-      const hasCompacted =
-        typeof window !== 'undefined' &&
-        window.localStorage?.getItem(compactionFlagKey) === 'true';
 
       if (snap && !snap.empty) {
         snap.docs.forEach((d) => {
-          const rawData = d.data();
-          if (!hasCompacted && rawData && !rawData.is_deleted && hasInlineBase64Payload(rawData)) {
-            oversizedBillsToCompact.push({ id: d.id, rawData });
-          }
-          const data = { id: d.id, ...rawData } as SupplierBill;
+          const data = { id: d.id, ...d.data() } as SupplierBill;
           if (!data.is_deleted) {
             mergedMap.set(d.id, this.normalizeBill(data));
           } else {
             mergedMap.delete(d.id);
           }
         });
-      }
-
-      if (!hasCompacted && typeof window !== 'undefined') {
-        try {
-          window.localStorage?.setItem(compactionFlagKey, 'true');
-        } catch (_) {}
-        if (oversizedBillsToCompact.length > 0) {
-          let compIdx = 0;
-          const scheduleNext = () => {
-            if (compIdx >= oversizedBillsToCompact.length) return;
-            const { id: docId, rawData } = oversizedBillsToCompact[compIdx++];
-            try {
-              const compacted = sanitizeFirestorePayload({ ...rawData, id: docId });
-              safeSetDoc(SUPPLIER_BILLS_COLLECTION, docId, compacted).catch(() => {});
-            } catch (_) {}
-            setTimeout(scheduleNext, 500);
-          };
-          setTimeout(scheduleNext, 500);
-        }
       }
 
       if (typeof window !== 'undefined') {
@@ -1070,43 +1041,15 @@ export class ProcurementRepository {
             const mergedMap = new Map<string, SupplierBill>();
             const allLocal = readLocalBills();
             const deletedIds = new Set<string>();
-            const oversizedBillsToCompact: Array<{ id: string; rawData: any }> = [];
-            const compactionFlagKey = `sas_enterprise_4kib_compacted_bills_v1_${wsId}`;
-            const hasCompacted =
-              typeof window !== 'undefined' &&
-              window.localStorage?.getItem(compactionFlagKey) === 'true';
 
             snap.docs.forEach((d) => {
-              const rawData = d.data();
-              if (!hasCompacted && rawData && !rawData.is_deleted && hasInlineBase64Payload(rawData)) {
-                oversizedBillsToCompact.push({ id: d.id, rawData });
-              }
-              const data = { id: d.id, ...rawData } as SupplierBill;
+              const data = { id: d.id, ...d.data() } as SupplierBill;
               if (!data.is_deleted) {
                 mergedMap.set(d.id, this.normalizeBill(data));
               } else {
                 deletedIds.add(d.id);
               }
             });
-
-            if (!hasCompacted && typeof window !== 'undefined') {
-              try {
-                window.localStorage?.setItem(compactionFlagKey, 'true');
-              } catch (_) {}
-              if (oversizedBillsToCompact.length > 0) {
-                let compIdx = 0;
-                const scheduleNext = () => {
-                  if (compIdx >= oversizedBillsToCompact.length) return;
-                  const { id: docId, rawData } = oversizedBillsToCompact[compIdx++];
-                  try {
-                    const compacted = sanitizeFirestorePayload({ ...rawData, id: docId });
-                    safeSetDoc(SUPPLIER_BILLS_COLLECTION, docId, compacted).catch(() => {});
-                  } catch (_) {}
-                  setTimeout(scheduleNext, 500);
-                };
-                setTimeout(scheduleNext, 500);
-              }
-            }
 
             for (const lb of allLocal) {
               if (

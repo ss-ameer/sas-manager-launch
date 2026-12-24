@@ -148,6 +148,31 @@ function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+export function isNonRetryableFirestoreError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'invalid-argument' ||
+    code === 'unauthenticated' ||
+    msg.includes('permission-denied') ||
+    msg.includes('insufficient permissions') ||
+    msg.includes('invalid-argument') ||
+    msg.includes('unauthenticated')
+  );
+}
+
+export function isNotFoundFirestoreError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'not-found' ||
+    msg.includes('no document to update') ||
+    msg.includes('not_found') ||
+    msg.includes('not-found')
+  );
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errMsg = error instanceof Error ? error.message : String(error);
   const isQuotaError = errMsg.includes('Quota limit exceeded') || errMsg.includes('quota') || errMsg.includes('resource-exhausted') || (error as any)?.code === 'resource-exhausted';
@@ -395,7 +420,9 @@ export async function safeAddDoc(collectionPath: string, data: any) {
     }
 
     handleFirestoreError(error, OperationType.CREATE, collectionPath);
-    await syncEngine.enqueue(collectionPath, 'set', localId, cleanedData);
+    if (!isNonRetryableFirestoreError(error)) {
+      await syncEngine.enqueue(collectionPath, 'set', localId, cleanedData);
+    }
     return { id: localId } as any;
   }
 }
@@ -450,7 +477,9 @@ export async function safeSetDoc(collectionPath: string, docId: string, data: an
     }
 
     handleFirestoreError(error, OperationType.WRITE, path);
-    await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
+    if (!isNonRetryableFirestoreError(error)) {
+      await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
+    }
     return null;
   }
 }
@@ -496,13 +525,22 @@ export async function safeUpdateDoc(collectionPath: string, docId: string, data:
     }
 
     handleFirestoreError(error, OperationType.UPDATE, path);
-    try {
-      const docRef = doc(db, collectionPath, docId);
-      return await setDoc(docRef, cleanedData, { merge: true });
-    } catch (fallbackErr) {
-      await syncEngine.enqueue(collectionPath, 'update', docId, cleanedData);
+    if (isNonRetryableFirestoreError(error)) {
       return null;
     }
+    if (isNotFoundFirestoreError(error)) {
+      try {
+        const docRef = doc(db, collectionPath, docId);
+        return await setDoc(docRef, cleanedData, { merge: true });
+      } catch (fallbackErr) {
+        if (!isNonRetryableFirestoreError(fallbackErr)) {
+          await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
+        }
+        return null;
+      }
+    }
+    await syncEngine.enqueue(collectionPath, 'update', docId, cleanedData);
+    return null;
   }
 }
 
@@ -534,9 +572,11 @@ export async function safeDeleteDoc(collectionPath: string, docId: string): Prom
     console.log(`[safeDeleteDoc Success] Successfully deleted document: ${path}`);
     return true;
   } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, path);
-    console.error(`[safeDeleteDoc Failure] Failed to delete document ${path}. Enqueuing to syncEngine.`);
-    await syncEngine.enqueue(collectionPath, 'delete', cleanId);
+    handleFirestoreError(error, OperationType.DELETE, path);
+    if (!isNonRetryableFirestoreError(error)) {
+      console.error(`[safeDeleteDoc Failure] Failed to delete document ${path}. Enqueuing to syncEngine.`);
+      await syncEngine.enqueue(collectionPath, 'delete', cleanId);
+    }
     return false;
   }
 }

@@ -45,7 +45,17 @@ export class ActivityLogRepository {
   }
 
   public static async saveLocalOnly(entry: ActivityLogEntry): Promise<void> {
-    return this.save(entry);
+    const current = await this.getAllLocal();
+    const idx = current.findIndex((item) => item.id === entry.id);
+    let updated: ActivityLogEntry[];
+
+    if (idx >= 0) {
+      updated = [...current];
+      updated[idx] = entry;
+    } else {
+      updated = [entry, ...current];
+    }
+    await this.saveLocalCache(updated);
   }
 
   /**
@@ -252,24 +262,17 @@ export class ActivityLogRepository {
       }
     }
 
-    // Update superseded tasks in local cache and enqueue in sync engine
+    // Update superseded tasks in local cache (already written in Firestore batch / fallback above)
     if (supersededTasks.length > 0) {
       const supMap = new Map(supersededTasks.map((s) => [s.id, s]));
       updated = updated.map((item) => (supMap.has(item.id) ? supMap.get(item.id)! : item));
-
-      for (const st of supersededTasks) {
-        if (st.id) {
-          await syncEngine.enqueue('activity_logs', 'set', st.id, st);
-          await syncEngine.enqueue('call_logs', 'set', st.id, st);
-        }
-      }
     }
 
     await this.saveLocalCache(updated);
 
-    // Synchronize local Company repository cache
+    // Synchronize local Company repository cache only (cloud company update already committed above)
     if (targetCompanyId && companyUpdates) {
-      await CompanyRepository.updateCompany(targetCompanyId, companyUpdates);
+      await CompanyRepository.updateCompanyLocalOnly(targetCompanyId, companyUpdates);
     }
 
     return { interaction, followupTask };
@@ -331,17 +334,7 @@ export class ActivityLogRepository {
   }
 
   public static async save(entry: ActivityLogEntry): Promise<void> {
-    const current = await this.getAllLocal();
-    const idx = current.findIndex((item) => item.id === entry.id);
-    let updated: ActivityLogEntry[];
-
-    if (idx >= 0) {
-      updated = [...current];
-      updated[idx] = entry;
-    } else {
-      updated = [entry, ...current];
-    }
-    await this.saveLocalCache(updated);
+    await this.saveLocalOnly(entry);
     await syncEngine.enqueue('activity_logs', 'set', entry.id, entry);
     await syncEngine.enqueue('call_logs', 'set', entry.id, entry);
   }
@@ -399,14 +392,10 @@ export class ActivityLogRepository {
       ]);
     }
 
-    // 2. Update local cache
+    // 2. Update local cache (cloud delete already committed via batch or fallback safeSetDoc)
     const current = await this.getAllLocal();
     const updated = current.map((item) => (item.id === id ? { ...item, ...deletePayload } : item));
     await this.saveLocalCache(updated);
-
-    // 3. Sync engine queue
-    await syncEngine.enqueue('activity_logs', 'set', id, { id, ...deletePayload });
-    await syncEngine.enqueue('call_logs', 'set', id, { id, ...deletePayload });
   }
 
   public static async deleteInteraction(id: string, user?: { uid?: string; name?: string }): Promise<void> {
@@ -584,10 +573,10 @@ export class ActivityLogRepository {
       }
     }
 
-    // Persist to local stores and Sync Engine
-    await CompanyRepository.saveCompany(newCompany);
-    await CompanyRepository.saveContact(newContact);
-    await ActivityLogRepository.save(updatedEntry);
+    // Persist to local stores only (cloud batch / fallback already wrote to Firestore)
+    await CompanyRepository.saveCompanyLocalOnly(newCompany);
+    await CompanyRepository.saveContactLocalOnly(newContact);
+    await ActivityLogRepository.saveLocalOnly(updatedEntry);
 
     return { newCompany, newContact, updatedEntry };
   }
