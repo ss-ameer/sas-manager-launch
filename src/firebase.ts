@@ -4,6 +4,8 @@ import { getStorage, ref, uploadBytes, getDownloadURL, uploadBytesResumable } fr
 import {
   initializeFirestore,
   memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   getFirestore,
   collection,
   doc,
@@ -24,24 +26,60 @@ import { sanitizeFirestorePayload } from './services/attachmentStorage';
 const app = initializeApp(firebaseConfig);
 const targetDatabaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
-let firestoreInstance: any;
-try {
-  // Use auto-detect long polling (tries fast streaming WebChannel first and falls back only if a
-  // buffering proxy is detected) and memoryLocalCache (app already maintains dedicated IndexedDB
-  // caching in src/services/db.ts, avoiding cross-tab IndexedDB lease stalls in embedded iframes).
-  firestoreInstance = initializeFirestore(
-    app,
-    {
-      localCache: memoryLocalCache(),
-      experimentalAutoDetectLongPolling: true
-    },
-    targetDatabaseId
-  );
-} catch (err: any) {
+const isEmbeddedIframe = (() => {
   try {
-    firestoreInstance = getFirestore(app, targetDatabaseId);
-  } catch (_) {
-    throw err;
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
+const canUsePersistentCache = (() => {
+  try {
+    return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined' && !isEmbeddedIframe;
+  } catch {
+    return false;
+  }
+})();
+
+export let isPersistentCacheEnabled = false;
+
+let firestoreInstance: any;
+if (canUsePersistentCache) {
+  try {
+    // Enable persistent multi-tab IndexedDB cache in normal browser sessions so reloads and
+    // returning tabs serve cached documents locally instead of re-downloading entire collections.
+    firestoreInstance = initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        experimentalAutoDetectLongPolling: true
+      },
+      targetDatabaseId
+    );
+    isPersistentCacheEnabled = true;
+  } catch (persistErr) {
+    console.warn('[Firestore] persistentLocalCache unavailable, falling back to memoryLocalCache:', persistErr);
+  }
+}
+
+if (!firestoreInstance) {
+  try {
+    // Safe fallback for embedded preview iframes, Node/test environments, or restricted IndexedDB contexts.
+    firestoreInstance = initializeFirestore(
+      app,
+      {
+        localCache: memoryLocalCache(),
+        experimentalAutoDetectLongPolling: true
+      },
+      targetDatabaseId
+    );
+  } catch (err: any) {
+    try {
+      firestoreInstance = getFirestore(app, targetDatabaseId);
+    } catch (_) {
+      throw err;
+    }
   }
 }
 

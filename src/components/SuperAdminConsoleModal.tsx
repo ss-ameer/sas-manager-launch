@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   Zap,
@@ -111,42 +111,113 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
   const [showDeleteUserModal, setShowDeleteUserModal] = useState(false);
   const [deleteUserTarget, setDeleteUserTarget] = useState<{ id: string; email?: string; full_name?: string } | null>(null);
 
-  // Initial Data Refresh
-  const loadData = async () => {
-    setLoading(true);
-    setStatusMsg(null);
-    try {
-      const allWsDocs = await getAllGodModeWorkspaces();
-      const allWs = allWsDocs.map((d) => ({ id: d.id, ...d } as Workspace));
-      setGodModeWorkspaces(allWs);
-      if (allWs.length > 0 && !exportWsId) {
-        setExportWsId(allWs[0].id);
+  // Per-tab loaded cache so switching tabs or raw collections never re-runs all 18+ collection scans
+  const loadedTabsRef = useRef<Set<string>>(new Set());
+  const [loadedTabs, setLoadedTabs] = useState<Record<string, boolean>>({});
+  const exportWsIdRef = useRef(exportWsId);
+  exportWsIdRef.current = exportWsId;
+
+  const markTabLoaded = useCallback((cacheKey: string) => {
+    loadedTabsRef.current.add(cacheKey);
+    setLoadedTabs((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: true }));
+  }, []);
+
+  // Load ONLY the requested tab's data, skipping if already cached unless force=true
+  const loadTabData = useCallback(
+    async (
+      tab: ViewTab,
+      options?: { force?: boolean; rawCol?: TargetCollectionName }
+    ) => {
+      const targetRawCol = options?.rawCol || selectedRawCollection;
+      const cacheKey = tab === 'raw_browser' ? `raw_browser:${targetRawCol}` : tab;
+
+      if (!options?.force && loadedTabsRef.current.has(cacheKey)) {
+        return;
       }
 
-      const unassigned = await getUnassignedDocs();
-      const orphaned = await getOrphanedDocs();
-      const usersList = await getAllGlobalUsers();
-      setUnassignedData(unassigned);
-      setOrphanedData(orphaned);
-      setGlobalUsers(usersList);
-
-      if (activeTab === 'raw_browser') {
-        const snap = await getDocs(collection(db, selectedRawCollection));
-        setRawCollectionData(snap.docs.map((d) => ({ id: d.id, _collection: selectedRawCollection, ...d.data() })));
+      setLoading(true);
+      setStatusMsg(null);
+      try {
+        if (tab === 'workspaces') {
+          const allWsDocs = await getAllGodModeWorkspaces();
+          const allWs = allWsDocs.map((d) => ({ id: d.id, ...d } as Workspace));
+          setGodModeWorkspaces(allWs);
+          if (allWs.length > 0 && !exportWsIdRef.current) {
+            setExportWsId(allWs[0].id);
+          }
+        } else if (tab === 'users') {
+          const usersList = await getAllGlobalUsers();
+          setGlobalUsers(usersList);
+        } else if (tab === 'staging') {
+          const unassigned = await getUnassignedDocs();
+          setUnassignedData(unassigned);
+        } else if (tab === 'orphaned') {
+          const orphaned = await getOrphanedDocs();
+          setOrphanedData(orphaned);
+        } else if (tab === 'raw_browser') {
+          const snap = await getDocs(collection(db, targetRawCol));
+          setRawCollectionData(
+            snap.docs.map((d) => ({ id: d.id, _collection: targetRawCol, ...d.data() }))
+          );
+        }
+        markTabLoaded(cacheKey);
+      } catch (err: any) {
+        console.error(`SuperAdminConsole load error (${tab}):`, err);
+        setStatusMsg({ text: `Error loading ${tab} data: ${err.message}`, type: 'error' });
+      } finally {
+        setLoading(false);
       }
-    } catch (err: any) {
-      console.error('SuperAdminConsole load error:', err);
-      setStatusMsg({ text: `Error loading data: ${err.message}`, type: 'error' });
-    } finally {
-      setLoading(false);
+    },
+    [selectedRawCollection, markTabLoaded]
+  );
+
+  // Invalidate affected tab caches after a mutation and force-refresh ONLY the currently visible tab
+  const invalidateAndRefreshTabs = useCallback(
+    async (affectedTabs: Array<ViewTab | 'all'>) => {
+      if (affectedTabs.includes('all')) {
+        loadedTabsRef.current.clear();
+        setLoadedTabs({});
+      } else {
+        const keysToRemove: string[] = [];
+        loadedTabsRef.current.forEach((key) => {
+          for (const t of affectedTabs) {
+            if (t === 'raw_browser' && key.startsWith('raw_browser:')) {
+              keysToRemove.push(key);
+            } else if (key === t) {
+              keysToRemove.push(key);
+            }
+          }
+        });
+        keysToRemove.forEach((k) => loadedTabsRef.current.delete(k));
+        if (keysToRemove.length > 0) {
+          setLoadedTabs((prev) => {
+            const next = { ...prev };
+            keysToRemove.forEach((k) => {
+              delete next[k];
+            });
+            return next;
+          });
+        }
+      }
+      await loadTabData(activeTab, { force: true, rawCol: selectedRawCollection });
+    },
+    [activeTab, selectedRawCollection, loadTabData]
+  );
+
+  // Clear per-session cache when modal closes so reopening fetches fresh data for the initial tab
+  useEffect(() => {
+    if (!isOpen) {
+      loadedTabsRef.current.clear();
+      setLoadedTabs({});
     }
-  };
+  }, [isOpen]);
 
+  // Fetch ONLY the active tab (or selected raw collection) when opened or switched and not yet cached
   useEffect(() => {
     if (isOpen) {
-      loadData();
+      loadTabData(activeTab, { rawCol: selectedRawCollection });
     }
-  }, [isOpen, activeTab, selectedRawCollection]);
+  }, [isOpen, activeTab, selectedRawCollection, loadTabData]);
 
   // Handle Workspace Rename
   const handleExecuteRenameWorkspace = async () => {
@@ -161,7 +232,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
       setShowRenameWsModal(false);
       setRenameWsTarget(null);
       setNewWsName('');
-      await loadData();
+      await invalidateAndRefreshTabs(['workspaces']);
     } catch (err: any) {
       setStatusMsg({ text: `Rename failed: ${err.message}`, type: 'error' });
     } finally {
@@ -189,7 +260,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
       setShowChangeOwnerModal(false);
       setChangeOwnerTarget(null);
       setSelectedNewOwnerUid('');
-      await loadData();
+      await invalidateAndRefreshTabs(['workspaces']);
     } catch (err: any) {
       setStatusMsg({ text: `Change owner failed: ${err.message}`, type: 'error' });
     } finally {
@@ -215,7 +286,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
       setShowCascadeWipeWsModal(false);
       setCascadeWipeTarget(null);
       setConfirmWsNameInput('');
-      await loadData();
+      await invalidateAndRefreshTabs(['all']);
     } catch (err: any) {
       setStatusMsg({ text: `Cascade wipe failed: ${err.message}`, type: 'error' });
     } finally {
@@ -241,7 +312,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
         text: `Super Admin status ${!currentStatus ? 'GRANTED' : 'REVOKED'} for user ID: ${userId}`,
         type: 'success'
       });
-      await loadData();
+      await invalidateAndRefreshTabs(['users']);
     } catch (err: any) {
       setStatusMsg({ text: `Toggle Super Admin failed: ${err.message}`, type: 'error' });
     } finally {
@@ -261,7 +332,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
       });
       setShowDeleteUserModal(false);
       setDeleteUserTarget(null);
-      await loadData();
+      await invalidateAndRefreshTabs(['users', 'workspaces']);
     } catch (err: any) {
       setStatusMsg({ text: `Delete user failed: ${err.message}`, type: 'error' });
     } finally {
@@ -284,7 +355,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
         text: `Successfully imported ${res.count} records into Staging Buffer (Unassigned)!`,
         type: 'success'
       });
-      await loadData();
+      await invalidateAndRefreshTabs(['staging', 'raw_browser']);
     } catch (err: any) {
       console.error('Import error:', err);
       setStatusMsg({ text: `Failed to import JSON: ${err.message}`, type: 'error' });
@@ -306,7 +377,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
       });
       setShowReassignModal(false);
       setSelectedDocKeys(new Set());
-      await loadData();
+      await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
     } catch (err: any) {
       console.error('Reassign error:', err);
       setStatusMsg({ text: `Reassign failed: ${err.message}`, type: 'error' });
@@ -325,7 +396,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
         type: 'success'
       });
       setShowPurgeConfirm(false);
-      await loadData();
+      await invalidateAndRefreshTabs(['orphaned', 'raw_browser']);
     } catch (err: any) {
       console.error('Purge error:', err);
       setStatusMsg({ text: `Purge failed: ${err.message}`, type: 'error' });
@@ -340,7 +411,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
     try {
       const newId = await duplicateDoc(col, id);
       setStatusMsg({ text: `Duplicated document in ${col} with new ID: ${newId}`, type: 'success' });
-      await loadData();
+      await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
     } catch (err: any) {
       setStatusMsg({ text: `Duplicate failed: ${err.message}`, type: 'error' });
     } finally {
@@ -355,7 +426,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
     try {
       await deleteDoc(doc(db, col, id));
       setStatusMsg({ text: `Permanently deleted ${id} from ${col}`, type: 'success' });
-      await loadData();
+      await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
     } catch (err: any) {
       setStatusMsg({ text: `Delete failed: ${err.message}`, type: 'error' });
     } finally {
@@ -441,15 +512,15 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
             </div>
             <div className="px-3 py-1.5 bg-slate-800/80 border border-purple-500/30 rounded-lg text-purple-300 font-medium flex items-center space-x-2">
               <Users className="w-4 h-4" />
-              <span>Users: {globalUsers.length}</span>
+              <span>Users: {loadedTabs.users ? globalUsers.length : '—'}</span>
             </div>
             <div className="px-3 py-1.5 bg-slate-800/80 border border-amber-500/30 rounded-lg text-amber-400 font-medium flex items-center space-x-2">
               <Layers className="w-4 h-4" />
-              <span>Staging: {unassignedData?.allFlat.length || 0}</span>
+              <span>Staging: {loadedTabs.staging ? unassignedData?.allFlat.length || 0 : '—'}</span>
             </div>
             <div className="px-3 py-1.5 bg-slate-800/80 border border-rose-500/30 rounded-lg text-rose-400 font-medium flex items-center space-x-2">
               <AlertTriangle className="w-4 h-4" />
-              <span>Orphaned: {orphanedData?.allFlat.length || 0}</span>
+              <span>Orphaned: {loadedTabs.orphaned ? orphanedData?.allFlat.length || 0 : '—'}</span>
             </div>
           </div>
 
@@ -492,7 +563,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
           </div>
 
           <button
-            onClick={loadData}
+            onClick={() => loadTabData(activeTab, { force: true, rawCol: selectedRawCollection })}
             disabled={loading}
             className="flex items-center space-x-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl border border-slate-700 transition"
           >
@@ -546,7 +617,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <span>👥 Global Users ({globalUsers.length})</span>
+            <span>👥 Global Users ({loadedTabs.users ? globalUsers.length : '—'})</span>
           </button>
 
           <button
@@ -560,7 +631,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <span>🟡 📥 Staging Buffer ({unassignedData?.allFlat.length || 0})</span>
+            <span>🟡 📥 Staging Buffer ({loadedTabs.staging ? unassignedData?.allFlat.length || 0 : '—'})</span>
           </button>
 
           <button
@@ -574,7 +645,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <span>🔴 ⚠️ Orphaned Records ({orphanedData?.allFlat.length || 0})</span>
+            <span>🔴 ⚠️ Orphaned Records ({loadedTabs.orphaned ? orphanedData?.allFlat.length || 0 : '—'})</span>
           </button>
 
           <button
@@ -647,6 +718,9 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                           setChangeOwnerTarget(ws);
                           setSelectedNewOwnerUid(globalUsers[0]?.id || '');
                           setShowChangeOwnerModal(true);
+                          if (!loadedTabsRef.current.has('users')) {
+                            loadTabData('users');
+                          }
                         }}
                         className="flex items-center justify-center space-x-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-purple-300 text-xs font-semibold rounded-xl border border-purple-500/30 transition"
                       >
@@ -890,7 +964,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                         });
                         await bulkDeleteDocs(targetList);
                         setSelectedDocKeys(new Set());
-                        await loadData();
+                        await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
                       }}
                       className="flex items-center space-x-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-lg transition"
                     >
@@ -1377,7 +1451,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              This will permanently delete all <span className="font-bold text-rose-400">{orphanedData?.allFlat.length || 0}</span> document(s) across all collections that do not match an active workspace or are missing a valid workspace ID.
+              This will permanently delete {orphanedData ? (<>all <span className="font-bold text-rose-400">{orphanedData.allFlat.length}</span></>) : 'all'} document(s) across all collections that do not match an active workspace or are missing a valid workspace ID.
             </p>
 
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-800">

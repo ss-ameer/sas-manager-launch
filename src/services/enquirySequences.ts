@@ -14,18 +14,25 @@ function cloneCounters(c: WorkspaceSequenceCounters): WorkspaceSequenceCounters 
   };
 }
 
-function getCachedCounters(workspaceId: string): WorkspaceSequenceCounters | null {
+function getCachedCounters(workspaceId: string, ignoreTtl = false): WorkspaceSequenceCounters | null {
   if (!workspaceId) return null;
   const mem = countersCache.get(workspaceId);
-  if (mem) return cloneCounters(mem.data);
+  if (mem && (ignoreTtl || Date.now() - mem.fetchedAt < COUNTERS_CACHE_TTL_MS)) {
+    return cloneCounters(mem.data);
+  }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(`sas_seq_counters_${workspaceId}`);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          countersCache.set(workspaceId, { data: cloneCounters(parsed), fetchedAt: Date.now() });
-          return cloneCounters(parsed);
+        const fetchedAtRaw = window.localStorage.getItem(`sas_seq_counters_fetched_at_${workspaceId}`);
+        const fetchedAt = fetchedAtRaw ? parseInt(fetchedAtRaw, 10) : 0;
+        const isFresh = fetchedAt > 0 && Date.now() - fetchedAt < COUNTERS_CACHE_TTL_MS;
+        if (ignoreTtl || isFresh) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            countersCache.set(workspaceId, { data: cloneCounters(parsed), fetchedAt: fetchedAt || Date.now() });
+            return cloneCounters(parsed);
+          }
         }
       }
     }
@@ -35,14 +42,16 @@ function getCachedCounters(workspaceId: string): WorkspaceSequenceCounters | nul
 
 function setCachedCounters(workspaceId: string, data: WorkspaceSequenceCounters): void {
   if (!workspaceId) return;
+  const now = Date.now();
   const cloned = cloneCounters(data);
   countersCache.set(workspaceId, {
     data: cloned,
-    fetchedAt: Date.now()
+    fetchedAt: now
   });
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(`sas_seq_counters_${workspaceId}`, JSON.stringify(cloned));
+      window.localStorage.setItem(`sas_seq_counters_fetched_at_${workspaceId}`, String(now));
     }
   } catch (_) {}
 }
@@ -160,11 +169,12 @@ export async function getWorkspaceSequenceCounters(workspaceId: string): Promise
 
   if (!workspaceId) return defaultCounters;
 
-  const cached = countersCache.get(workspaceId);
-  if (cached && Date.now() - cached.fetchedAt < COUNTERS_CACHE_TTL_MS) {
-    return cloneCounters(cached.data);
+  const freshCached = getCachedCounters(workspaceId, false);
+  if (freshCached) {
+    return freshCached;
   }
 
+  const cached = countersCache.get(workspaceId);
   const existingPromise = inFlightCounterPromises.get(workspaceId);
   if (existingPromise) {
     return existingPromise.then(cloneCounters);
@@ -221,7 +231,7 @@ export async function updateWorkspaceSequenceSettings(
 ): Promise<void> {
   const now = new Date();
   const periodKey = getSequencePeriodKey(settings.resetCadence, now);
-  const currentData: WorkspaceSequenceCounters = getCachedCounters(workspaceId) || {
+  const currentData: WorkspaceSequenceCounters = getCachedCounters(workspaceId, true) || {
     prefix: '',
     pattern: '{PREFIX}/{MM}/{YYYY}/{SEQ}',
     resetCadence: 'monthly',

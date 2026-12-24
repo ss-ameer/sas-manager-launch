@@ -152,6 +152,7 @@ interface EnquiryDetailProps {
   setProductCategories?: React.Dispatch<React.SetStateAction<DropdownOption[]>>;
   user: UserProfile;
   enquiries?: Enquiry[];
+  projects?: Project[];
   setEnquiries?: React.Dispatch<React.SetStateAction<Enquiry[]>>;
   onUpdateEnquiry?: (enquiry: Enquiry) => void;
   activeWorkspace?: Workspace;
@@ -219,6 +220,7 @@ export default function EnquiryDetail({
   setProductCategories,
   user,
   enquiries = [],
+  projects,
   setEnquiries,
   onUpdateEnquiry,
   activeWorkspace,
@@ -2024,14 +2026,27 @@ export default function EnquiryDetail({
     setIsQuotationStudioOpen(true);
   };
 
-  // Check if a project document is already attached to this enquiry
+  // Check if a project document is already attached to this enquiry (prefer in-memory workspace projects prop to avoid redundant Firestore reads)
   useEffect(() => {
-    if (currentEnquiry?.id) {
-      getProjectForEnquiry(currentEnquiry.id).then((p) => {
-        if (p) setLinkedProject(p);
-      });
+    if (!currentEnquiry?.id) {
+      setLinkedProject(null);
+      return;
     }
-  }, [currentEnquiry?.id, currentEnquiry?.project_id]);
+    if (projects !== undefined) {
+      const matched =
+        projects.find(
+          (p) =>
+            !p.is_deleted &&
+            ((currentEnquiry.project_id && p.id === currentEnquiry.project_id) ||
+              p.enquiry_id === currentEnquiry.id)
+        ) || null;
+      setLinkedProject(matched);
+      return;
+    }
+    getProjectForEnquiry(currentEnquiry.id).then((p) => {
+      setLinkedProject(p || null);
+    });
+  }, [currentEnquiry?.id, currentEnquiry?.project_id, projects]);
 
   // Status transition handler: auto-reserves stock on Won, auto-releases on Lost/Cancelled
   const handleStatusTransition = async (newStatus: string, baseEnquiryOverride?: Enquiry) => {
@@ -5890,8 +5905,17 @@ export default function EnquiryDetail({
 
                             const linkedProjId = enquiry.project_id || linkedProject?.id;
                             if (linkedProjId) {
-                              let activeProj = linkedProject;
-                              if (!activeProj && enquiry.id) {
+                              let activeProj =
+                                linkedProject ||
+                                (projects !== undefined
+                                  ? projects.find(
+                                      (p) =>
+                                        !p.is_deleted &&
+                                        ((enquiry.project_id && p.id === enquiry.project_id) ||
+                                          p.enquiry_id === enquiry.id)
+                                    ) || null
+                                  : null);
+                              if (!activeProj && projects === undefined && enquiry.id) {
                                 try {
                                   activeProj = await getProjectForEnquiry(enquiry.id);
                                 } catch (e) {

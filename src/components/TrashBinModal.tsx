@@ -12,7 +12,7 @@ import { CallLogRepository } from '../services/repositories/CallLogRepository';
 import { MetadataRepository } from '../services/repositories/MetadataRepository';
 import { QuotationRepository } from '../services/repositories/QuotationRepository';
 import { ProcurementRepository } from '../services/repositories/ProcurementRepository';
-import { getDeletedWorkspaceProjects, restoreProject, purgeProjectPermanently } from '../services/projectService';
+import { restoreProject, purgeProjectPermanently } from '../services/projectService';
 import { purgeEnquiryAttachments, purgeEntityStorageAssets } from '../services/attachmentStorage';
 
 interface TrashBinModalProps {
@@ -88,9 +88,6 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
     quotations?.filter((q) => q.is_deleted) || []
   );
   const [deletedSupplierBills, setDeletedSupplierBills] = useState<SupplierBill[]>([]);
-  const [deletedProjectsState, setDeletedProjectsState] = useState<Project[]>(
-    projects?.filter((p) => p.is_deleted) || []
-  );
 
   const refreshDeletedQuotations = async () => {
     try {
@@ -106,19 +103,10 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
     } catch (_) {}
   };
 
-  const refreshDeletedProjects = async () => {
-    if (!activeWorkspaceId) return;
-    try {
-      const ps = await getDeletedWorkspaceProjects(activeWorkspaceId);
-      setDeletedProjectsState(ps);
-    } catch (_) {}
-  };
-
   useEffect(() => {
     if (isOpen) {
       refreshDeletedQuotations();
       refreshDeletedSupplierBills();
-      refreshDeletedProjects();
     }
   }, [isOpen, activeWorkspaceId]);
 
@@ -168,16 +156,7 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
   const deletedProducts = products.filter((p) => p.is_deleted && isWsMatch(getEntityWorkspaceId(p)));
   const deletedCallLogs = callLogs.filter((l) => l.is_deleted && isWsMatch(getEntityWorkspaceId(l)));
 
-  const deletedProjects = (() => {
-    const map = new Map<string, Project>();
-    projects.filter((p) => p.is_deleted && isWsMatch(getEntityWorkspaceId(p))).forEach((p) => {
-      if (p.id) map.set(p.id, p);
-    });
-    deletedProjectsState.filter((p) => p.is_deleted && isWsMatch(getEntityWorkspaceId(p))).forEach((p) => {
-      if (p.id) map.set(p.id, p);
-    });
-    return Array.from(map.values());
-  })();
+  const deletedProjects = projects.filter((p) => p.is_deleted && isWsMatch(getEntityWorkspaceId(p)));
 
   const totalDeletedCount =
     deletedEnquiries.length +
@@ -371,7 +350,6 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
       } else if (item.type === 'project') {
         const proj = item.rawItem as Project;
         await restoreProject(proj);
-        await refreshDeletedProjects();
         if (setProjects) {
           setProjects((prev) =>
             prev.map((p) => (p.id === proj.id ? { ...p, is_deleted: false } : p))
@@ -443,7 +421,6 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
       } else if (item.type === 'project') {
         await purgeEntityStorageAssets('project', item.rawItem, activeWorkspace);
         await purgeProjectPermanently(item.id);
-        await refreshDeletedProjects();
         if (setProjects) {
           setProjects((prev) => prev.filter((p) => p.id !== item.id));
         }
@@ -468,6 +445,7 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
   const handleEmptyTrash = async () => {
     setIsProcessing(true);
     try {
+      const purgedProjectIds = new Set<string>();
       for (const item of items) {
         if (item.type === 'enquiry') {
           const enquiry = item.rawItem as Enquiry;
@@ -498,11 +476,14 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
         } else if (item.type === 'project') {
           await purgeEntityStorageAssets('project', item.rawItem, activeWorkspace);
           await purgeProjectPermanently(item.id);
+          purgedProjectIds.add(item.id);
         }
+      }
+      if (purgedProjectIds.size > 0 && setProjects) {
+        setProjects((prev) => prev.filter((p) => !purgedProjectIds.has(p.id)));
       }
       await refreshDeletedQuotations();
       await refreshDeletedSupplierBills();
-      await refreshDeletedProjects();
       setShowEmptyTrashConfirm(false);
       if (triggerToast) {
         triggerToast('Recycle bin emptied and cloud attachments permanently freed.', 'info');

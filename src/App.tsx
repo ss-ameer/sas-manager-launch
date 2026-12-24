@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { lazyWithRetry, TabLoadingFallback, ModalLoadingFallback } from './utils/lazyWithRetry';
-import { auth, db, safeDeleteDoc, safeAddDoc, safeUpdateDoc, safeSetDoc, safeGetDoc, safeGetDocs, isQuotaCircuitBroken } from './firebase';
+import { auth, db, isPersistentCacheEnabled, safeDeleteDoc, safeAddDoc, safeUpdateDoc, safeSetDoc, safeGetDoc, safeGetDocs, isQuotaCircuitBroken } from './firebase';
 import { Z_DRAWER, Z_ELEVATED_DRAWER, Z_TOAST } from './constants/zIndex';
 import { ESCAPE_PRIORITY_DRAWER, ESCAPE_PRIORITY_ELEVATED_DRAWER } from './utils/escapeStack';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -191,6 +191,30 @@ export default function App() {
     if (savedId && savedId.trim() !== '') return savedId;
     return getLocalCache('omni_active_workspace_id', 'ws_default');
   });
+  const [workspacesHydrated, setWorkspacesHydrated] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('omni_workspaces');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) && parsed.length > 0;
+    } catch {
+      return false;
+    }
+  });
+  const [workspaceSelectionSettled, setWorkspaceSelectionSettled] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('omni_workspaces');
+      const parsed = raw ? JSON.parse(raw) : null;
+      const savedId =
+        localStorage.getItem(WORKSPACE_STORAGE_KEY) || localStorage.getItem('last_active_workspace_id');
+      return (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        Boolean(savedId && parsed.some((w: Workspace) => w?.id === savedId))
+      );
+    } catch {
+      return false;
+    }
+  });
 
   const setActiveWorkspaceId = (id: string) => {
     setActiveWorkspaceIdState(id);
@@ -307,8 +331,12 @@ export default function App() {
   const [isIdlePaused, setIsIdlePaused] = useState<boolean>(false);
 
   // Background Tab & Inactive Preview Idle Guard: Automatically pauses onSnapshot listeners
-  // after 25 minutes of inactivity or tab hidden (safely inside Firestore's 30-minute resume token window).
+  // after 25 minutes of inactivity or tab hidden when running on memory-only cache.
+  // When Firestore persistentLocalCache (IndexedDB) is active, keep listeners warm so
+  // routine idle pauses do not detach/re-attach and force full collection re-reads.
   useEffect(() => {
+    if (isPersistentCacheEnabled) return;
+
     let idleTimer: NodeJS.Timeout | null = null;
     const IDLE_TIMEOUT_MS = 25 * 60 * 1000; // 25 minutes
 
@@ -355,18 +383,18 @@ export default function App() {
     };
   }, [realtimeSyncEnabled]);
 
-  // Synchronize QuotationRepository, ProcurementRepository, and StockMovements singleton listeners with realtimeSyncEnabled & Firebase Auth readiness
+  // Synchronize QuotationRepository, ProcurementRepository, and StockMovements singleton listeners with realtimeSyncEnabled & settled workspace
   useEffect(() => {
     if (!realtimeSyncEnabled) {
       QuotationRepository.pauseSubscriptions();
       ProcurementRepository.pauseSubscriptions();
       pauseStockMovementsSubscriptions();
-    } else if (activeWorkspaceId && firebaseAuthUid) {
+    } else if (!authLoading && workspaceSelectionSettled && activeWorkspaceId && firebaseAuthUid) {
       QuotationRepository.resumeSubscriptions(activeWorkspaceId);
       ProcurementRepository.resumeSubscriptions(activeWorkspaceId);
       resumeStockMovementsSubscriptions(activeWorkspaceId);
     }
-  }, [realtimeSyncEnabled, activeWorkspaceId, firebaseAuthUid]);
+  }, [realtimeSyncEnabled, authLoading, workspaceSelectionSettled, activeWorkspaceId, firebaseAuthUid]);
 
   // Admin Data Visibility & Salesperson Selection Permissions State
   const [dataVisibilityScope, setDataVisibilityScope] = useState<'ALL_DATA' | 'OWN_DATA_ONLY'>(() => {
@@ -884,28 +912,28 @@ export default function App() {
   }, [activeWorkspaceId]);
   // Rehydration & Validation on App Load / Reload or when accessible workspace list finishes loading
   useEffect(() => {
-    if (authLoading) return;
-    if (!visibleWorkspaces || visibleWorkspaces.length === 0) return;
+    if (authLoading || !workspacesHydrated) return;
+    if (!visibleWorkspaces || visibleWorkspaces.length === 0) {
+      setWorkspaceSelectionSettled(true);
+      return;
+    }
 
     const savedId = localStorage.getItem(WORKSPACE_STORAGE_KEY) || localStorage.getItem('last_active_workspace_id');
     const isValidMatch = Boolean(savedId && visibleWorkspaces.some((w) => w.id === savedId));
 
-    if (savedId && isValidMatch) {
-      if (activeWorkspaceId !== savedId) {
-        setActiveWorkspaceId(savedId);
-      }
-    } else {
-      // Fall back cleanly to user's default workspace if valid, or first available workspace, or default
-      const userDefault = user?.defaultWorkspaceId && visibleWorkspaces.some((w) => w.id === user.defaultWorkspaceId)
-        ? user.defaultWorkspaceId
-        : undefined;
-      const fallbackId = userDefault || visibleWorkspaces[0]?.id || 'ws_default';
+    const targetWorkspaceId =
+      savedId && isValidMatch
+        ? savedId
+        : (user?.defaultWorkspaceId && visibleWorkspaces.some((w) => w.id === user.defaultWorkspaceId)
+            ? user.defaultWorkspaceId
+            : visibleWorkspaces[0]?.id || 'ws_default');
 
-      if (activeWorkspaceId !== fallbackId) {
-        setActiveWorkspaceId(fallbackId);
-      }
+    if (activeWorkspaceId !== targetWorkspaceId) {
+      setActiveWorkspaceId(targetWorkspaceId);
+    } else if (!workspaceSelectionSettled) {
+      setWorkspaceSelectionSettled(true);
     }
-  }, [authLoading, visibleWorkspaces, user?.defaultWorkspaceId]);
+  }, [authLoading, workspacesHydrated, visibleWorkspaces, user?.defaultWorkspaceId, activeWorkspaceId, workspaceSelectionSettled]);
   useEffect(() => { setLocalCache('omni_call_logs', callLogs); }, [callLogs]);
   useEffect(() => { setLocalCache('omni_companies', companies); }, [companies]);
   useEffect(() => { setLocalCache('omni_contacts', contacts); }, [contacts]);
@@ -1557,14 +1585,19 @@ export default function App() {
   }, [user?.uid, activeWorkspaceId]);
 
   useEffect(() => {
-    if (user?.uid) {
+    if (!authLoading && workspaceSelectionSettled && user?.uid) {
       fetchMetadataAndDropdownsOnce();
     }
-  }, [user?.uid, activeWorkspaceId, firebaseAuthUid, fetchMetadataAndDropdownsOnce]);
+  }, [authLoading, workspaceSelectionSettled, user?.uid, activeWorkspaceId, firebaseAuthUid, fetchMetadataAndDropdownsOnce]);
+
+  const userWorkspaceIdsKey = useMemo(() => {
+    if (!Array.isArray(user?.workspaceIds)) return '';
+    return [...user.workspaceIds].filter(Boolean).sort().join(',');
+  }, [user?.workspaceIds]);
 
   // 2. Workspace Members & Workspaces Listeners (Decoupled from operational collection listeners)
   useEffect(() => {
-    if (!user?.uid || !firebaseAuthUid || !auth.currentUser || !realtimeSyncEnabled) {
+    if (authLoading || !user?.uid || !firebaseAuthUid || !auth.currentUser || !realtimeSyncEnabled) {
       if (activeUnsubscribersRef.current.workspaces) {
         activeUnsubscribersRef.current.workspaces();
         activeUnsubscribersRef.current.workspaces = null;
@@ -1572,6 +1605,9 @@ export default function App() {
       if (activeUnsubscribersRef.current.workspaceMembers) {
         activeUnsubscribersRef.current.workspaceMembers();
         activeUnsubscribersRef.current.workspaceMembers = null;
+      }
+      if (!authLoading && user?.uid && !realtimeSyncEnabled) {
+        setWorkspacesHydrated(true);
       }
       return;
     }
@@ -1599,10 +1635,12 @@ export default function App() {
           const finalWorkspaces = fetchedList.length > 0 ? fetchedList : [DEFAULT_WORKSPACE];
           setWorkspaces(finalWorkspaces);
           setLocalCache('omni_workspaces', finalWorkspaces);
+          setWorkspacesHydrated(true);
         },
         (error) => {
           console.warn("Workspaces listener error (Quota/Offline):", error);
           setWorkspaces(getLocalCache('omni_workspaces', [DEFAULT_WORKSPACE]));
+          setWorkspacesHydrated(true);
         }
       );
 
@@ -1698,22 +1736,26 @@ export default function App() {
                   const finalWorkspaces = fetchedList.length > 0 ? fetchedList : [DEFAULT_WORKSPACE];
                   setWorkspaces(finalWorkspaces);
                   setLocalCache('omni_workspaces', finalWorkspaces);
+                  setWorkspacesHydrated(true);
                 },
                 (error) => {
                   console.warn("Workspaces listener error (Quota/Offline):", error);
                   setWorkspaces(getLocalCache('omni_workspaces', [DEFAULT_WORKSPACE]));
+                  setWorkspacesHydrated(true);
                 }
               );
             }
           } else {
             lastAllowedWsKey = '';
             setWorkspaces([DEFAULT_WORKSPACE]);
+            setWorkspacesHydrated(true);
           }
         },
         (error) => {
           console.warn("Workspace members listener error (Quota/Offline):", error);
           setWorkspaceMembers(getLocalCache('omni_workspace_members', []));
           setWorkspaces(getLocalCache('omni_workspaces', [DEFAULT_WORKSPACE]));
+          setWorkspacesHydrated(true);
         }
       );
     }
@@ -1722,11 +1764,11 @@ export default function App() {
       if (refs.workspaces) { refs.workspaces(); refs.workspaces = null; }
       if (refs.workspaceMembers) { refs.workspaceMembers(); refs.workspaceMembers = null; }
     };
-  }, [user?.uid, firebaseAuthUid, user?.email, user?.role, user?.is_super_admin, user?.defaultWorkspaceId, Array.isArray(user?.workspaceIds) ? user.workspaceIds.join(',') : '', realtimeSyncEnabled]);
+  }, [authLoading, user?.uid, firebaseAuthUid, user?.email, user?.role, user?.is_super_admin, user?.defaultWorkspaceId, userWorkspaceIdsKey, realtimeSyncEnabled]);
 
-  // 3. Operational Collections Listeners: strictly partitioned by activeWorkspaceId
-  // Dependencies are stable primitives: [user?.uid, firebaseAuthUid, activeWorkspaceId, realtimeSyncEnabled]
-  // This eliminates listener churn when user profile updates occur!
+  // 3. Operational Collections Listeners: strictly partitioned by settled activeWorkspaceId
+  // Dependencies are stable primitives: [authLoading, workspaceSelectionSettled, user?.uid, firebaseAuthUid, activeWorkspaceId, realtimeSyncEnabled]
+  // Eliminates boot attach-for-ws_default -> teardown -> re-attach churn and profile-update churn.
   useEffect(() => {
     const refs = activeUnsubscribersRef.current;
 
@@ -1739,7 +1781,7 @@ export default function App() {
     if (refs.salespersons) { refs.salespersons(); refs.salespersons = null; }
     if (refs.projects) { refs.projects(); refs.projects = null; }
 
-    if (!user?.uid || !firebaseAuthUid || !auth.currentUser || !realtimeSyncEnabled || !activeWorkspaceId) {
+    if (authLoading || !workspaceSelectionSettled || !user?.uid || !firebaseAuthUid || !auth.currentUser || !realtimeSyncEnabled || !activeWorkspaceId) {
       return;
     }
 
@@ -1925,7 +1967,7 @@ export default function App() {
       if (refs.salespersons) { refs.salespersons(); refs.salespersons = null; }
       if (refs.projects) { refs.projects(); refs.projects = null; }
     };
-  }, [user?.uid, firebaseAuthUid, activeWorkspaceId, realtimeSyncEnabled]);
+  }, [authLoading, workspaceSelectionSettled, user?.uid, firebaseAuthUid, activeWorkspaceId, realtimeSyncEnabled]);
 
   if (authLoading) {
     return (
@@ -2607,6 +2649,7 @@ export default function App() {
             auditLogs={auditLogs}
             user={user}
             enquiries={visibleEnquiries} // Pass enquiries list to EnquiryDetail so it can show linked revisions!
+            projects={workspaceProjects}
             setEnquiries={setEnquiries}
             onUpdateEnquiry={(updated) =>
               setEnquiries((prev) =>
@@ -2816,7 +2859,7 @@ export default function App() {
                   EnquiryRepository.getAllLocal(),
                   CompanyRepository.getCompaniesLocal(),
                   CompanyRepository.getContactsLocal(),
-                  MetadataRepository.fetchProductsOnce(),
+                  MetadataRepository.fetchProductsOnce(activeWorkspace?.id || activeWorkspaceId || 'ws_default'),
                   CallLogRepository.getAllLocal()
                 ]);
                 setEnquiries(localEnqs);
