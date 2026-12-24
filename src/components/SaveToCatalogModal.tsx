@@ -3224,8 +3224,15 @@ export default function SaveToCatalogModal({
 
   return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
       className={`fixed inset-0 ${Z_NESTED_MODAL} bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4`}
-      onClick={onClose}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <form
         onSubmit={handleSubmit}

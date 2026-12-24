@@ -312,8 +312,15 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
 
   return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
       className={`fixed inset-0 ${Z_BLOCKING_DIALOG} bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 print:hidden animate-in fade-in duration-150`}
-      onClick={onClose}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div
         className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]"

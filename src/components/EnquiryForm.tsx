@@ -42,7 +42,8 @@ import {
   extractEnquiryClientSide,
   extractTextFromXlsxBuffer,
   inferMimeTypeFromFileName,
-  AVAILABLE_GEMINI_MODELS
+  AVAILABLE_GEMINI_MODELS,
+  DEFAULT_MODEL_CASCADE
 } from '../utils/aiExtractionClient';
 import {
   normalizeExtractedLineItems,
@@ -5189,7 +5190,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       let displayMsg = userMessage;
       if (isAbortError) {
-        displayMsg = "AI extraction timed out (180 seconds limit exceeded). Try switching to Fast Scan (Gemini 2.5 Flash) or use Paste Excel / Text.";
+        const fastScanCascadeLabel = DEFAULT_MODEL_CASCADE.join(' → ');
+        displayMsg = `AI extraction timed out (180 seconds limit exceeded). Try switching to Fast Scan (${fastScanCascadeLabel}) or use Paste Excel / Text.`;
       } else if (isQuotaError) {
         displayMsg = "Gemini API Quota or Prepayment Credits Depleted. Enter your personal Gemini API key below or use Smart Paste (100% offline).";
       } else if (isAuthError) {
@@ -6176,7 +6178,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     () => {
       setShowCatalogModal(false);
     },
-    ESCAPE_PRIORITY_BLOCKING_DIALOG
+    ESCAPE_PRIORITY_NESTED_MODAL
   );
 
   useEscapeLayer(
@@ -6207,9 +6209,11 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     ESCAPE_PRIORITY_STUDIO
   );
 
-  return (
+  const drawerContent = (
     <div 
       id="enquiry-form-drawer" 
+      role="dialog"
+      aria-modal="true"
       className={`fixed inset-0 bg-slate-950/40 backdrop-blur-xs ${Z_STUDIO} flex justify-end`}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -11186,8 +11190,21 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       {/* Inline Create New Company Modal overlay */}
       {newCompanyModal && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}>
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) {
+              setNewCompanyModal(false);
+            }
+          }}
+          className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col"
+          >
             <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-wider">
                 {isEditingCompany ? 'Edit Company Account' : 'Create New Company Account'}
@@ -11579,8 +11596,21 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       {/* Inline Create New Contact Modal overlay */}
       {showNewContactModal && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}>
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) {
+              setShowNewContactModal(false);
+            }
+          }}
+          className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col"
+          >
             <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-wider">
                 {isEditingContact ? 'Edit Contact Personnel' : 'Add Contact Personnel'}
@@ -11773,8 +11803,23 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       {/* Inline Create New Category Modal overlay (Admin privilege protection) */}
       {newCategoryModal && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}>
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget && !submittingCategory) {
+              setNewCategoryModal(false);
+              setNewCategoryName('');
+              setInitiatingLineItemIndex(null);
+            }
+          }}
+          className={`fixed inset-0 bg-black/60 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[96vh] sm:max-h-[90vh] flex flex-col"
+          >
             <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <h3 className="text-sm font-bold text-slate-800 font-sans uppercase tracking-wider flex items-center gap-2">
                 <Plus className="w-4 h-4 text-blue-600" />
@@ -11928,8 +11973,21 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       {/* Product Catalog Modal */}
       {showCatalogModal && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed inset-0 ${Z_BLOCKING_DIALOG} flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150`}>
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[96vh] sm:max-h-[90vh] overflow-hidden animate-in zoom-in-95 duration-150">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) {
+              setShowCatalogModal(false);
+            }
+          }}
+          className={`fixed inset-0 ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[96vh] sm:max-h-[90vh] overflow-hidden animate-in zoom-in-95 duration-150"
+          >
             {/* Header */}
             <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <div>
@@ -12284,8 +12342,21 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       {/* Raw Excel Row / RFQ Text AI Paste Modal */}
       {rawTextModalOpen && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed inset-0 bg-black/50 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150`}>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-2xl p-4 sm:p-6 space-y-4 max-h-[96vh] sm:max-h-[90vh] overflow-y-auto">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget && !isExtracting) {
+              setRawTextModalOpen(false);
+            }
+          }}
+          className={`fixed inset-0 bg-black/50 backdrop-blur-sm ${Z_NESTED_MODAL} flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-2xl p-4 sm:p-6 space-y-4 max-h-[96vh] sm:max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -12392,8 +12463,21 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       {/* Confirm Registration Modal for Unregistered Entities */}
       {showConfirmRegistrationModal && unregisteredEntities && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed inset-0 bg-black/60 backdrop-blur-xs ${Z_BLOCKING_DIALOG} flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150`}>
-          <div className="bg-white border border-amber-200 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[90vh]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) {
+              setShowConfirmRegistrationModal(false);
+            }
+          }}
+          className={`fixed inset-0 bg-black/60 backdrop-blur-xs ${Z_BLOCKING_DIALOG} flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-amber-200 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[90vh]"
+          >
             <div className="bg-gradient-to-r from-amber-500 to-amber-600 text-white p-4 flex items-center justify-between shrink-0">
               <div className="flex items-center space-x-2">
                 <Sparkles className="w-5 h-5 text-amber-200 fill-amber-200" />
@@ -12722,4 +12806,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(drawerContent, document.body);
+  }
+  return drawerContent;
 }

@@ -131,12 +131,23 @@ export default function DuplicateMatchModal({
 
   return createPortal(
     <AnimatePresence>
-      <div className={`fixed inset-0 ${Z_BLOCKING_DIALOG} flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) {
+            handleDismiss();
+          }
+        }}
+        className={`fixed inset-0 ${Z_BLOCKING_DIALOG} flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs`}
+      >
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 12 }}
           transition={{ duration: 0.18 }}
+          onClick={(e) => e.stopPropagation()}
           className="bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden text-slate-100 flex flex-col"
         >
           {/* Header */}
