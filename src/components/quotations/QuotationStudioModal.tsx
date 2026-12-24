@@ -4,9 +4,11 @@ import { Z_STUDIO } from '../../constants/zIndex';
 import { useEscapeLayer } from '../../hooks/useEscapeLayer';
 import {
   ESCAPE_PRIORITY_STUDIO,
+  ESCAPE_PRIORITY_ELEVATED_DRAWER,
   ESCAPE_PRIORITY_NESTED_MODAL,
   ESCAPE_PRIORITY_BLOCKING_DIALOG
 } from '../../utils/escapeStack';
+import { DiscardChangesModal } from '../common/DiscardChangesModal';
 import {
   resolveStudioHydrationTargetKey,
   shouldRunStudioHydration,
@@ -2540,6 +2542,20 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       'Commercial Approver'
   );
 
+  const studioBaselineSnapshotRef = useRef<string | null>(null);
+  const currentStudioSnapshotRef = useRef<string>('');
+  const needsStudioBaselineCaptureRef = useRef<boolean>(true);
+  const [showStudioDiscardConfirm, setShowStudioDiscardConfirm] = useState<boolean>(false);
+
+  const markStudioCleanOnHydration = useCallback(() => {
+    if (
+      studioBaselineSnapshotRef.current === null ||
+      studioBaselineSnapshotRef.current === currentStudioSnapshotRef.current
+    ) {
+      needsStudioBaselineCaptureRef.current = true;
+    }
+  }, []);
+
   const blobRehydrationEpochRef = useRef<number>(0);
 
   // On-demand rehydration of IndexedDB blobs (brand assets, signatures, flyer annexes, line item images)
@@ -2554,6 +2570,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     rehydrateDocumentBlobsFromLocal(snapshot)
       .then((reh) => {
         if (cancelled || blobRehydrationEpochRef.current !== requestEpoch || !reh) return;
+        markStudioCleanOnHydration();
 
         if (reh.company_logo_url && reh.company_logo_url !== snapshot.company_logo_url) {
           setCompanyLogoUrl((prev) => prev || reh.company_logo_url!);
@@ -2768,7 +2785,11 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
   // Complete, leak-free state hydration helper when switching quotations, enquiries, or revisions (R1 <-> R2)
   const hydrateStudioFromQuotation = useCallback(
-    (targetQuote: Quotation | null) => {
+    (targetQuote: Quotation | null, options?: { keepDirty?: boolean }) => {
+      if (!options?.keepDirty) {
+        needsStudioBaselineCaptureRef.current = true;
+        setShowStudioDiscardConfirm(false);
+      }
       setActiveSourceQuotation(targetQuote);
       const defaultPreset = presets.find((p) => p.is_default) || presets[0] || null;
       const isSavedConcreteQuotation = Boolean(
@@ -3985,6 +4006,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     QuotationRepository.getPresets(activeWorkspaceId)
       .then((loadedPresets) => {
         if (!isMounted) return;
+        markStudioCleanOnHydration();
         setPresets(loadedPresets);
         const effectiveDocType =
           documentType || editingQuotation?.document_type || initialDocumentType || 'quotation';
@@ -4075,6 +4097,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         .then((loaded) => {
           if (!isMounted) return;
           if (loaded) {
+            markStudioCleanOnHydration();
             setWorkspaceProfile(loaded);
             if (!editingQuotation && !selectedPresetId) {
               if (loaded.theme_accent) setThemeAccent(loaded.theme_accent);
@@ -4180,6 +4203,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     ) {
       const def = activeProfile.bank_accounts.find((b) => b.is_default) || activeProfile.bank_accounts[0];
       if (def?.id) {
+        markStudioCleanOnHydration();
         setSelectedBankId(def.id);
       }
     }
@@ -9378,7 +9402,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
           : [...withCurrent, cloned];
       return nextChain.sort((a, b) => (a.revision_number || 1) - (b.revision_number || 1));
     });
-    hydrateStudioFromQuotation(cloned);
+    hydrateStudioFromQuotation(cloned, { keepDirty: true });
     triggerToast?.(`Cloned as Revision R${cloned.revision_number}`, 'success');
   };
 
@@ -9580,6 +9604,8 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         'success'
       );
 
+      studioBaselineSnapshotRef.current = currentStudioSnapshotRef.current;
+      needsStudioBaselineCaptureRef.current = false;
       if (onQuotationCreated) {
         onQuotationCreated(saved);
       }
@@ -10342,8 +10368,211 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     }
   };
 
+  // Deterministic Studio dirty snapshot covering persisted document & layout state (excluding transient UI controls)
+  const studioDirtySnapshot = useMemo(() => {
+    const normalizedItems = (liveQuotation.line_items || []).map((li) => ({
+      id: li.id || '',
+      item_name: (li.item_name || '').trim(),
+      description: (li.description || '').trim(),
+      section: (li.section || '').trim(),
+      option: String(li.option || (li as any).option_designation || li.item_option || 'Default / Included').trim(),
+      item_type: li.item_type || 'standard',
+      quantity: Number(li.quantity) || 0,
+      unit: li.unit || '',
+      unit_price: Number(li.unit_price) || 0,
+      total_price: Number(li.total_price) || 0,
+      sku: (li.sku || '').trim(),
+      brand_make: (li.brand_make || '').trim(),
+      model_part_no: (li.model_part_no || '').trim(),
+      country_of_origin: (li.country_of_origin || '').trim(),
+      lead_time_note: (li.lead_time_note || '').trim(),
+      product_id: li.product_id || '',
+      variant_id: li.variant_id || '',
+      is_optional: Boolean((li as any).is_optional),
+      include_datasheet_in_quote: Boolean(li.include_datasheet_in_quote),
+      show_image_in_quote: li.show_image_in_quote,
+      image_display_override: li.image_display_override || '',
+      image_size_override: li.image_size_override || '',
+      image_aspect_override: li.image_aspect_override || '',
+      attributes: Array.isArray(li.attributes)
+        ? li.attributes.map((a) => ({
+            key: (a.key || '').trim(),
+            value: String(a.value || '').trim(),
+            show_in_quote: a.show_in_quote
+          }))
+        : [],
+      sub_components: Array.isArray(li.sub_components)
+        ? li.sub_components.map((sc) => ({
+            item_name: (sc.item_name || '').trim(),
+            description: (sc.description || '').trim(),
+            quantity: Number(sc.quantity) || 0,
+            unit: sc.unit || '',
+            unit_price: Number(sc.unit_price) || 0,
+            is_included_accessory: Boolean(sc.is_included_accessory)
+          }))
+        : []
+    }));
+
+    const normalizedFlyers = (flyerAttachments || []).map((att) => ({
+      id: att.id || '',
+      name: att.name || '',
+      type: att.type || '',
+      size: att.size || 0
+    }));
+
+    return JSON.stringify({
+      documentType,
+      quotationStatus,
+      quoteNumber: liveQuotation.quote_number || '',
+      revisionNumber: liveQuotation.revision_number || 1,
+      formattedQuoteRef: liveQuotation.formatted_quote_ref || '',
+      quotationIssueDate,
+      quotationSubject: (quotationSubject || '').trim(),
+      preparedBy: (preparedBy || '').trim(),
+      clientContactPerson: (clientContactPerson || '').trim(),
+      clientAddressOverride: (clientAddressOverride || '').trim(),
+      clientPhoneOverride: (clientPhoneOverride || '').trim(),
+      clientEmailOverride: (clientEmailOverride || '').trim(),
+      clientTrnOverride: (clientTrnOverride || '').trim(),
+      priceBasis: (priceBasis || '').trim(),
+      paymentTerms: (paymentTerms || '').trim(),
+      deliveryPeriod: (deliveryPeriod || '').trim(),
+      validityDays: Number(validityDays) || 0,
+      customNotes: (customNotes || '').trim(),
+      selectedBankId,
+      selectedPresetId,
+      currency: liveQuotation.currency || 'AED',
+      taxMode: liveQuotation.tax_mode,
+      freightAmount: Number(liveQuotation.freight_amount) || 0,
+      taxRatePercent: Number(liveQuotation.tax_rate_percent) || 0,
+      optionDisplayMode,
+      optionGroupTitles,
+      showCombinedOptionsTotal,
+      deliveryMetadata: liveQuotation.delivery_metadata || null,
+      purchaseOrderMetadata: liveQuotation.purchase_order_metadata || null,
+      receiptMetadata: liveQuotation.receipt_metadata || null,
+      paymentVoucherMetadata: liveQuotation.payment_voucher_metadata || null,
+      vendorReturnMetadata: liveQuotation.vendor_return_metadata || null,
+      headerLayout,
+      tableDensity,
+      tableFontScale,
+      fontSizeScale,
+      showBankDetails,
+      showCommercialTerms,
+      showCompanySeal,
+      themeAccent,
+      customThemeColor,
+      logoPosition,
+      amountInWordsEnabled,
+      customerAcceptanceEnabled,
+      signatoryType,
+      signatoryName,
+      signatoryTitle,
+      secondarySignatoryName,
+      secondarySignatoryTitle,
+      signatureStyle,
+      blockStyle,
+      globalCardRadius,
+      cardsOrder,
+      subjectPlacement,
+      pageMode,
+      layoutBlocks,
+      showSubmittalsIndex,
+      visibleColumns,
+      omittedFields,
+      autoPaginateItems,
+      headerConfig: { ...headerConfig, logoUrl: headerConfig.logoUrl?.startsWith('blob:') ? '__blob__' : (headerConfig.logoUrl || '') },
+      recipientConfig,
+      footerConfig: {
+        ...footerConfig,
+        companySealUrl: footerConfig.companySealUrl?.startsWith('blob:') ? '__blob__' : (footerConfig.companySealUrl || ''),
+        signatureImageUrl: footerConfig.signatureImageUrl?.startsWith('blob:') ? '__blob__' : (footerConfig.signatureImageUrl || '')
+      },
+      lineItems: normalizedItems,
+      flyerAttachments: normalizedFlyers
+    });
+  }, [
+    liveQuotation,
+    flyerAttachments,
+    documentType,
+    quotationStatus,
+    quotationIssueDate,
+    quotationSubject,
+    preparedBy,
+    clientContactPerson,
+    clientAddressOverride,
+    clientPhoneOverride,
+    clientEmailOverride,
+    clientTrnOverride,
+    priceBasis,
+    paymentTerms,
+    deliveryPeriod,
+    validityDays,
+    customNotes,
+    selectedBankId,
+    selectedPresetId,
+    optionDisplayMode,
+    optionGroupTitles,
+    showCombinedOptionsTotal,
+    headerLayout,
+    tableDensity,
+    tableFontScale,
+    fontSizeScale,
+    showBankDetails,
+    showCommercialTerms,
+    showCompanySeal,
+    themeAccent,
+    customThemeColor,
+    logoPosition,
+    amountInWordsEnabled,
+    customerAcceptanceEnabled,
+    signatoryType,
+    signatoryName,
+    signatoryTitle,
+    secondarySignatoryName,
+    secondarySignatoryTitle,
+    signatureStyle,
+    blockStyle,
+    globalCardRadius,
+    cardsOrder,
+    subjectPlacement,
+    pageMode,
+    layoutBlocks,
+    showSubmittalsIndex,
+    visibleColumns,
+    omittedFields,
+    autoPaginateItems,
+    headerConfig,
+    recipientConfig,
+    footerConfig
+  ]);
+
+  currentStudioSnapshotRef.current = studioDirtySnapshot;
+
+  useEffect(() => {
+    if (needsStudioBaselineCaptureRef.current || studioBaselineSnapshotRef.current === null) {
+      studioBaselineSnapshotRef.current = studioDirtySnapshot;
+      needsStudioBaselineCaptureRef.current = false;
+    }
+  }, [studioDirtySnapshot]);
+
+  const isStudioDirty =
+    !needsStudioBaselineCaptureRef.current &&
+    studioBaselineSnapshotRef.current !== null &&
+    studioDirtySnapshot !== studioBaselineSnapshotRef.current;
+
+  const requestStudioClose = () => {
+    if (isSaving || isSavingPreset || isSavingSignatoryPresetInline) return;
+    if (isStudioDirty) {
+      setShowStudioDiscardConfirm(true);
+      return;
+    }
+    onClose();
+  };
+
   // Layered LIFO Escape dismissal: inline Quick Edit & @mention handlers call e.preventDefault() first;
-  // SaveToCatalogModal registers at ESCAPE_PRIORITY_NESTED_MODAL (100).
+  // SaveToCatalogModal registers at ESCAPE_PRIORITY_NESTED_MODAL (100);
+  // Studio internal popovers (Preset menu & + Catalog picker) register at ESCAPE_PRIORITY_ELEVATED_DRAWER (90).
   useEscapeLayer(
     Boolean(pendingPrintWarnings && pendingPrintWarnings.length > 0),
     () => {
@@ -10362,6 +10591,22 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   );
 
   useEscapeLayer(
+    isPresetMenuOpen,
+    () => {
+      setIsPresetMenuOpen(false);
+    },
+    ESCAPE_PRIORITY_ELEVATED_DRAWER
+  );
+
+  useEscapeLayer(
+    studioCatalogPickerLocation !== null,
+    () => {
+      setStudioCatalogPickerLocation(null);
+    },
+    ESCAPE_PRIORITY_ELEVATED_DRAWER
+  );
+
+  useEscapeLayer(
     true,
     () => {
       if (isSaving || isSavingPreset || isSavingSignatoryPresetInline) return false;
@@ -10377,13 +10622,24 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       ) {
         return false;
       }
+      if (isStudioDirty) {
+        setShowStudioDiscardConfirm(true);
+        return true;
+      }
       onClose();
     },
     ESCAPE_PRIORITY_STUDIO
   );
 
   return (
-    <div className={`quotation-modal-container fixed inset-0 ${Z_STUDIO} bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden print:hidden`}>
+    <div
+      className={`quotation-modal-container fixed inset-0 ${Z_STUDIO} bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden print:hidden`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          requestStudioClose();
+        }
+      }}
+    >
       {/* Top-Level Hidden File Inputs (Always mounted regardless of which Left Tab or Right Inspector is open) */}
       <input
         ref={logoFileInputRef}
@@ -10702,7 +10958,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
               <div className="h-5 w-px bg-slate-200 mx-0.5" />
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestStudioClose}
                 className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer shrink-0"
                 title="Close Studio"
               >
@@ -32394,6 +32650,16 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
           }
         }
       `}</style>
+      <DiscardChangesModal
+        isOpen={showStudioDiscardConfirm}
+        onKeepEditing={() => setShowStudioDiscardConfirm(false)}
+        onDiscard={() => {
+          setShowStudioDiscardConfirm(false);
+          onClose();
+        }}
+        title="Discard unsaved document changes?"
+        message="You have unsaved edits in Document Studio. Closing now will discard them."
+      />
     </div>
   );
 };

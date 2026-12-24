@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Z_STUDIO, Z_NESTED_MODAL, Z_BLOCKING_DIALOG } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
@@ -55,6 +55,7 @@ import CompositePackageEditor from './quotations/CompositePackageEditor';
 import { cloneLineItemToNextOption, recalculateCompositeItemTotals, formatSlashSeparatedDescription } from '../utils/compositeBomUtils';
 import { resolveLineItemSectionLabel } from '../utils/quotationEngine';
 import { ImageLightboxModal } from './common/ImageLightboxModal';
+import { DiscardChangesModal } from './common/DiscardChangesModal';
 import {
   FileText,
   Building,
@@ -1116,7 +1117,14 @@ export default function EnquiryForm({
     submitModeRef.current = mode;
   };
 
+  const formBaselineSnapshotRef = useRef<string | null>(null);
+  const currentFormSnapshotRef = useRef<string>('');
+  const needsFormBaselineCaptureRef = useRef<boolean>(true);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<'close' | 'reset' | null>(null);
+
   const resetForm = (newSn: number) => {
+    needsFormBaselineCaptureRef.current = true;
+    setPendingDiscardAction(null);
     setSn(newSn);
     setConcernedPersons([]);
     setCompanyId('');
@@ -2599,6 +2607,12 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
         // If S/N is unset or default on a brand new record, update to live nextSn
         if (!isExistingRecord) {
+          if (
+            formBaselineSnapshotRef.current === null ||
+            formBaselineSnapshotRef.current === currentFormSnapshotRef.current
+          ) {
+            needsFormBaselineCaptureRef.current = true;
+          }
           setSn((prev) => (prev <= 1 || prev === nextSn || prev === calibratedDefaultSn ? calculatedNextSn : prev));
         }
 
@@ -2693,6 +2707,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       if (hydratedEnquiryKeyRef.current !== null) {
         hydratedEnquiryKeyRef.current = null;
         hasDefaultedNewSalespersonRef.current = false;
+        needsFormBaselineCaptureRef.current = true;
       }
       return;
     }
@@ -2703,6 +2718,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     }
     hydratedEnquiryKeyRef.current = currentHydrationKey;
     hasDefaultedNewSalespersonRef.current = true;
+    needsFormBaselineCaptureRef.current = true;
 
     setSn(enquiryToEdit.sn ?? calibratedDefaultSn);
     setEnquiryDate(enquiryToEdit.enquiry_date || new Date().toISOString().split('T')[0]);
@@ -2927,6 +2943,12 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     if (!companyId || companySearch.trim() !== '') return;
     const matchedComp = companies.find((c) => c.id === companyId);
     if (matchedComp) {
+      if (
+        formBaselineSnapshotRef.current === null ||
+        formBaselineSnapshotRef.current === currentFormSnapshotRef.current
+      ) {
+        needsFormBaselineCaptureRef.current = true;
+      }
       setCompanySearch(matchedComp.display_name || matchedComp.canonical_name || '');
     }
   }, [companies, companyId, companySearch]);
@@ -2936,6 +2958,12 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     if (enquiryToEdit || hasDefaultedNewSalespersonRef.current) return;
     if (!salesPerson && salespersons.length > 0) {
       hasDefaultedNewSalespersonRef.current = true;
+      if (
+        formBaselineSnapshotRef.current === null ||
+        formBaselineSnapshotRef.current === currentFormSnapshotRef.current
+      ) {
+        needsFormBaselineCaptureRef.current = true;
+      }
       setSalesPerson(salespersons[0].id || salespersons[0].initials || '');
     }
   }, [enquiryToEdit, salespersons, salesPerson]);
@@ -6181,6 +6209,163 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     ESCAPE_PRIORITY_NESTED_MODAL
   );
 
+  // Normalized baseline snapshot so clean existing/new enquiries close immediately while real edits prompt
+  const currentFormSnapshot = useMemo(() => {
+    const normalizedLineItems = (lineItems || []).map((li) => ({
+      id: li.id || '',
+      item_name: (li.item_name || '').trim(),
+      description: (li.description || '').trim(),
+      section: (li.section || '').trim(),
+      option: String(li.option || (li as any).option_designation || li.item_option || 'Default / Included').trim(),
+      item_type: li.item_type || 'standard',
+      quantity: Number(li.quantity) || 0,
+      unit: li.unit || '',
+      unit_price: Number(li.unit_price) || 0,
+      total_price: Number(li.total_price) || 0,
+      sku: (li.sku || '').trim(),
+      brand_make: (li.brand_make || '').trim(),
+      model_part_no: (li.model_part_no || '').trim(),
+      country_of_origin: (li.country_of_origin || '').trim(),
+      lead_time_note: (li.lead_time_note || '').trim(),
+      remarks: ((li as any).remarks || '').trim(),
+      is_optional: Boolean((li as any).is_optional),
+      product_id: li.product_id || '',
+      variant_id: li.variant_id || '',
+      attributes: Array.isArray(li.attributes)
+        ? li.attributes.map((a) => ({
+            key: (a.key || '').trim(),
+            value: String(a.value || '').trim()
+          }))
+        : [],
+      sub_components: Array.isArray(li.sub_components)
+        ? li.sub_components.map((sc) => ({
+            item_name: (sc.item_name || '').trim(),
+            description: (sc.description || '').trim(),
+            quantity: Number(sc.quantity) || 0,
+            unit: sc.unit || '',
+            unit_price: Number(sc.unit_price) || 0,
+            is_included_accessory: Boolean(sc.is_included_accessory)
+          }))
+        : []
+    }));
+
+    const normalizedAttachments = (attachments || []).map((att) => ({
+      id: att.id || '',
+      name: att.name || '',
+      type: att.type || '',
+      size: att.size || 0
+    }));
+
+    return JSON.stringify({
+      sn: Number(sn) || 0,
+      enquiryDate,
+      loggedDate,
+      salesPerson,
+      concernedPersons,
+      companyId,
+      companySearch: companySearch.trim(),
+      contactId,
+      country,
+      projectLocation: projectLocation.trim(),
+      enquirySource,
+      status,
+      customQuoteRefNo: isQuoteRefCustom ? quoteRefNo.trim() : '',
+      projectedOrderDate,
+      nextFollowupDate,
+      isLumpSum,
+      manualValue: Number(manualValue) || 0,
+      remarks: remarks.trim(),
+      invoicePoNo: invoicePoNo.trim(),
+      paymentStatus: paymentStatus.trim(),
+      validityDays: Number(validityDays) || 0,
+      priceBasis: priceBasis.trim(),
+      deliveryPeriod: deliveryPeriod.trim(),
+      paymentTerms: paymentTerms.trim(),
+      taxMode,
+      subject: subject.trim(),
+      customerReferenceCode: customerReferenceCode.trim(),
+      proposalOption: proposalOption.trim(),
+      formCurrency,
+      customProjectDetails: (customProjectDetails || []).map((d) => ({
+        key: (d.key || '').trim(),
+        value: String(d.value || '').trim()
+      })),
+      lineItems: normalizedLineItems,
+      attachments: normalizedAttachments
+    });
+  }, [
+    sn,
+    enquiryDate,
+    loggedDate,
+    salesPerson,
+    concernedPersons,
+    companyId,
+    companySearch,
+    contactId,
+    country,
+    projectLocation,
+    enquirySource,
+    status,
+    isQuoteRefCustom,
+    quoteRefNo,
+    projectedOrderDate,
+    nextFollowupDate,
+    isLumpSum,
+    manualValue,
+    remarks,
+    invoicePoNo,
+    paymentStatus,
+    validityDays,
+    priceBasis,
+    deliveryPeriod,
+    paymentTerms,
+    taxMode,
+    subject,
+    customerReferenceCode,
+    proposalOption,
+    formCurrency,
+    customProjectDetails,
+    lineItems,
+    attachments
+  ]);
+
+  currentFormSnapshotRef.current = currentFormSnapshot;
+
+  useEffect(() => {
+    if (needsFormBaselineCaptureRef.current || formBaselineSnapshotRef.current === null) {
+      formBaselineSnapshotRef.current = currentFormSnapshot;
+      needsFormBaselineCaptureRef.current = false;
+    }
+  }, [currentFormSnapshot]);
+
+  const isFormDirty =
+    !isReadOnly &&
+    !needsFormBaselineCaptureRef.current &&
+    formBaselineSnapshotRef.current !== null &&
+    currentFormSnapshot !== formBaselineSnapshotRef.current;
+
+  const requestCloseForm = () => {
+    if (isExtracting || uploading || isSubmitting) {
+      return;
+    }
+    if (isFormDirty) {
+      setPendingDiscardAction('close');
+      return;
+    }
+    onClose();
+  };
+
+  const handleConfirmDiscardForm = () => {
+    const action = pendingDiscardAction;
+    setPendingDiscardAction(null);
+    if (action === 'reset') {
+      resetForm(sn);
+      if (triggerToast) triggerToast('Form reset to defaults', 'info');
+      return;
+    }
+    onClose();
+  };
+
   useEscapeLayer(
     true,
     () => {
@@ -6195,14 +6380,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       ) {
         return false;
       }
-      const hasDirtyContent =
-        Boolean(companySearch.trim()) ||
-        Boolean(subject.trim()) ||
-        Boolean(remarks.trim()) ||
-        attachments.length > 0 ||
-        lineItems.some((li) => Boolean(li.item_name?.trim()) || (Number(li.unit_price) || 0) > 0);
-      if (hasDirtyContent && !isReadOnly) {
-        return false;
+      if (isFormDirty) {
+        setPendingDiscardAction('close');
+        return true;
       }
       onClose();
     },
@@ -6217,19 +6397,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       className={`fixed inset-0 bg-slate-950/40 backdrop-blur-xs ${Z_STUDIO} flex justify-end`}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          if (isExtracting || uploading || isSubmitting) {
-            return;
-          }
-          const hasDirtyContent =
-            Boolean(companySearch.trim()) ||
-            Boolean(subject.trim()) ||
-            Boolean(remarks.trim()) ||
-            attachments.length > 0 ||
-            lineItems.some((li) => Boolean(li.item_name?.trim()) || (Number(li.unit_price) || 0) > 0);
-          if (hasDirtyContent && !isReadOnly) {
-            return;
-          }
-          onClose();
+          requestCloseForm();
         }
       }}
     >
@@ -6910,7 +7078,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                   <button
                     type="button"
                     onClick={() => {
-                      if (confirm('Clear and reset all form inputs to default?')) {
+                      if (isFormDirty) {
+                        setPendingDiscardAction('reset');
+                      } else {
                         resetForm(sn);
                         if (triggerToast) triggerToast('Form reset to defaults', 'info');
                       }
@@ -6923,7 +7093,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                 )}
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={requestCloseForm}
                   className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                   title="Close drawer"
                 >
@@ -11127,7 +11297,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                   <button
                     type="button"
                     disabled={isSubmitting}
-                    onClick={onClose}
+                    onClick={requestCloseForm}
                     className="h-9 px-4 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-slate-700 dark:text-slate-300 font-semibold rounded-lg text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap w-full sm:w-auto"
                   >
                     Cancel
@@ -12802,6 +12972,19 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
             });
           }
         }}
+      />
+
+      <DiscardChangesModal
+        isOpen={pendingDiscardAction !== null}
+        onKeepEditing={() => setPendingDiscardAction(null)}
+        onDiscard={handleConfirmDiscardForm}
+        title={pendingDiscardAction === 'reset' ? 'Reset unsaved form inputs?' : 'Discard unsaved changes?'}
+        message={
+          pendingDiscardAction === 'reset'
+            ? 'All current form edits, line items, and attachments will be cleared back to defaults.'
+            : 'You have unsaved changes in this enquiry form. Closing now will discard them.'
+        }
+        discardLabel={pendingDiscardAction === 'reset' ? 'Reset Form' : 'Discard'}
       />
 
     </div>

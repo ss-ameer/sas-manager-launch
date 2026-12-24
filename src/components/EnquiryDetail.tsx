@@ -50,6 +50,7 @@ import { Quotation, WorkspaceDocumentProfile, CommercialDocumentType, SupplierBi
 import { resolvePdfFilename } from '../utils/quotationTokenResolver';
 import EnquiryCollaboratorsModal from './EnquiryCollaboratorsModal';
 import { CreateCompanyModal } from './companies/CreateCompanyModal';
+import { DiscardChangesModal } from './common/DiscardChangesModal';
 import {
   parseLineItemTitleAndSpec,
   hasCatalogDrift,
@@ -391,6 +392,93 @@ export default function EnquiryDetail({
     isInlineEditingItemsRef.current = isInlineEditingItems;
   }, [isInlineEditingItems]);
 
+  const serializeInlineLineItemsForDirtyCheck = (items: LineItem[] = []) =>
+    JSON.stringify(
+      items.map((li) => ({
+        id: li.id || '',
+        item_name: (li.item_name || '').trim(),
+        description: (li.description || '').trim(),
+        section: (li.section || '').trim(),
+        option: String(li.option || (li as any).option_designation || li.item_option || 'Default / Included').trim(),
+        item_type: li.item_type || 'standard',
+        quantity: Number(li.quantity) || 0,
+        unit: li.unit || '',
+        unit_price: Number(li.unit_price) || 0,
+        total_price: Number(li.total_price) || 0,
+        sku: (li.sku || '').trim(),
+        brand_make: (li.brand_make || '').trim(),
+        model_part_no: (li.model_part_no || '').trim(),
+        country_of_origin: (li.country_of_origin || '').trim(),
+        lead_time_note: (li.lead_time_note || '').trim(),
+        remarks: ((li as any).remarks || '').trim(),
+        is_optional: Boolean((li as any).is_optional),
+        product_id: li.product_id || '',
+        variant_id: li.variant_id || '',
+        attributes: Array.isArray(li.attributes)
+          ? li.attributes.map((a) => ({
+              key: (a.key || '').trim(),
+              value: String(a.value || '').trim()
+            }))
+          : [],
+        sub_components: Array.isArray(li.sub_components)
+          ? li.sub_components.map((sc) => ({
+              item_name: (sc.item_name || '').trim(),
+              description: (sc.description || '').trim(),
+              quantity: Number(sc.quantity) || 0,
+              unit: sc.unit || '',
+              unit_price: Number(sc.unit_price) || 0,
+              is_included_accessory: Boolean(sc.is_included_accessory)
+            }))
+          : []
+      }))
+    );
+
+  const inlineEditBaselineRef = useRef<string>(
+    serializeInlineLineItemsForDirtyCheck(enquiry.line_items || [])
+  );
+  const [pendingInlineDiscardAction, setPendingInlineDiscardAction] = useState<
+    'close' | 'edit_form' | 'cancel_inline' | null
+  >(null);
+
+  const hasUnsavedInlineEdits = useMemo(() => {
+    if (!isInlineEditingItems) return false;
+    return serializeInlineLineItemsForDirtyCheck(draftLineItems) !== inlineEditBaselineRef.current;
+  }, [isInlineEditingItems, draftLineItems]);
+
+  const requestInlineGuardedAction = (action: 'close' | 'edit_form' | 'cancel_inline') => {
+    if (isSavingInlineItems) return;
+    if (hasUnsavedInlineEdits) {
+      setPendingInlineDiscardAction(action);
+      return;
+    }
+    if (action === 'cancel_inline') {
+      setDraftLineItems(currentEnquiry.line_items || []);
+      setIsInlineEditingItems(false);
+      return;
+    }
+    if (action === 'edit_form') {
+      onEditEnquiry(currentEnquiry);
+      onClose();
+      return;
+    }
+    onClose();
+  };
+
+  const handleConfirmDiscardInlineEdits = () => {
+    const action = pendingInlineDiscardAction;
+    setPendingInlineDiscardAction(null);
+    const savedItems = currentEnquiry.line_items || [];
+    setDraftLineItems(savedItems);
+    inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(savedItems);
+    setIsInlineEditingItems(false);
+    if (action === 'edit_form') {
+      onEditEnquiry(currentEnquiry);
+      onClose();
+    } else if (action === 'close') {
+      onClose();
+    }
+  };
+
   // Synchronize local enquiry when prop updates
   useEffect(() => {
     let cancelled = false;
@@ -405,12 +493,15 @@ export default function EnquiryDetail({
 
     if (isNewEnquiryId) {
       setDraftLineItems(hydratedItems);
+      inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(hydratedItems);
       setIsInlineEditingItems(false);
       isInlineEditingItemsRef.current = false;
+      setPendingInlineDiscardAction(null);
       setShowQuoteSyncPrompt(false);
       setActiveOptionTab('ALL');
     } else if (!isInlineEditingItemsRef.current) {
       setDraftLineItems(hydratedItems);
+      inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(hydratedItems);
     } else {
       setDraftLineItems((prev) => rehydrateLineItemsFromCatalog(prev, products));
     }
@@ -3120,6 +3211,7 @@ export default function EnquiryDetail({
 
       setCurrentEnquiry(updatedEnquiry);
       setDraftLineItems(rehydratedItems);
+      inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(rehydratedItems);
       if (onUpdateEnquiry) onUpdateEnquiry(updatedEnquiry);
       if (setEnquiries) {
         setEnquiries((prev) => prev.map((e) => (e.id === currentEnquiry.id ? updatedEnquiry : e)));
@@ -4315,7 +4407,7 @@ export default function EnquiryDetail({
       ) {
         return false;
       }
-      onClose();
+      requestInlineGuardedAction('close');
     },
     ESCAPE_PRIORITY_DRAWER
   );
@@ -5553,7 +5645,15 @@ export default function EnquiryDetail({
   );
 
   return (
-    <div id="enquiry-detail-drawer" className={`fixed inset-0 bg-slate-950/40 backdrop-blur-xs ${Z_DRAWER} flex justify-end`}>
+    <div
+      id="enquiry-detail-drawer"
+      className={`fixed inset-0 bg-slate-950/40 backdrop-blur-xs ${Z_DRAWER} flex justify-end`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          requestInlineGuardedAction('close');
+        }
+      }}
+    >
       <div className={`w-full ${isExpandedWidth ? 'max-w-6xl xl:max-w-7xl' : 'max-w-4xl lg:max-w-5xl'} bg-white border-l border-slate-200 h-[100dvh] flex flex-col shadow-2xl relative transition-all duration-300 animate-in slide-in-from-right`}>
         
         {/* Two-Tier Sticky Header Block — z-40 so dropdowns always paint above the Tabs bar (z-20) and content (z-10) */}
@@ -5615,7 +5715,7 @@ export default function EnquiryDetail({
                 </button>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => requestInlineGuardedAction('close')}
                   className="p-1.5 hover:bg-slate-100 text-slate-400 hover:text-slate-800 rounded-lg transition shrink-0 cursor-pointer"
                   aria-label="Close enquiry detail"
                   title="Close (Esc)"
@@ -5770,10 +5870,7 @@ export default function EnquiryDetail({
               {canEditEnquiry(user, activeWorkspace, enquiry) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onEditEnquiry(currentEnquiry);
-                    onClose();
-                  }}
+                  onClick={() => requestInlineGuardedAction('edit_form')}
                   className="px-3 py-1.5 bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition shrink-0 cursor-pointer whitespace-nowrap"
                   title="Open full Edit Enquiry Modal"
                 >
@@ -7626,10 +7723,7 @@ export default function EnquiryDetail({
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                setDraftLineItems(currentEnquiry.line_items || []);
-                                setIsInlineEditingItems(false);
-                              }}
+                              onClick={() => requestInlineGuardedAction('cancel_inline')}
                               className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-xs font-semibold transition cursor-pointer"
                             >
                               Cancel
@@ -7639,7 +7733,9 @@ export default function EnquiryDetail({
                           <button
                             type="button"
                             onClick={() => {
-                              setDraftLineItems(currentEnquiry.line_items || []);
+                              const baseItems = currentEnquiry.line_items || [];
+                              setDraftLineItems(baseItems);
+                              inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(baseItems);
                               setIsInlineEditingItems(true);
                             }}
                             className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
@@ -10923,6 +11019,19 @@ export default function EnquiryDetail({
           }}
         />
       )}
+      <DiscardChangesModal
+        isOpen={pendingInlineDiscardAction !== null}
+        onKeepEditing={() => setPendingInlineDiscardAction(null)}
+        onDiscard={handleConfirmDiscardInlineEdits}
+        title="Discard unsaved line item edits?"
+        message={
+          pendingInlineDiscardAction === 'edit_form'
+            ? 'You have unsaved inline line item edits. Switching to Edit Form now will discard them.'
+            : pendingInlineDiscardAction === 'cancel_inline'
+            ? 'You have unsaved inline line item edits. Cancelling Quick Edit will revert them.'
+            : 'You have unsaved inline line item edits. Closing this drawer now will discard them.'
+        }
+      />
     </div>
   );
 }

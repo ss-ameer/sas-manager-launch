@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Z_STUDIO } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_STUDIO } from '../utils/escapeStack';
+import { DiscardChangesModal } from './common/DiscardChangesModal';
 import {
   X,
   Mic,
@@ -801,10 +802,20 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
   // Retractable Activity History State
   const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState<boolean>(false);
 
+  const drawerBaselineSnapshotRef = useRef<string | null>(null);
+  const currentDrawerSnapshotRef = useRef<string>('');
+  const needsDrawerBaselineCaptureRef = useRef<boolean>(true);
+  const [showDrawerDiscardConfirm, setShowDrawerDiscardConfirm] = useState<boolean>(false);
+
   useEffect(() => {
     if (!isOpen) {
       setIsHistoryDrawerOpen(false);
+      setShowDrawerDiscardConfirm(false);
+      drawerBaselineSnapshotRef.current = null;
+      needsDrawerBaselineCaptureRef.current = true;
     } else {
+      needsDrawerBaselineCaptureRef.current = true;
+      setShowDrawerDiscardConfirm(false);
       const activeLog = existingLog || logToEdit;
       if (activeLog) {
         const isOps = Boolean(activeLog.isInternalOps || isInternalTaskChannel(activeLog.channel));
@@ -1022,6 +1033,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
   // Context Cleanup & Initialization on Open or Prop Change
   useEffect(() => {
     if (isOpen) {
+      needsDrawerBaselineCaptureRef.current = true;
       const activeLog = existingLog || logToEdit;
       if (activeLog) {
         if (activeLog.unlinked_name || activeLog.unlinked_contact_info) {
@@ -1242,6 +1254,12 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
     if (!isOpen || !selectedCompanyId) return;
     const matchComp = (companies || []).find((c) => c.id === selectedCompanyId);
     if (matchComp) {
+      if (
+        drawerBaselineSnapshotRef.current === null ||
+        drawerBaselineSnapshotRef.current === currentDrawerSnapshotRef.current
+      ) {
+        needsDrawerBaselineCaptureRef.current = true;
+      }
       setSelectedCompanyName(matchComp.display_name || matchComp.canonical_name);
     }
   }, [isOpen, selectedCompanyId, companies]);
@@ -1932,6 +1950,8 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
   };
 
   const handleReset = () => {
+    needsDrawerBaselineCaptureRef.current = true;
+    setShowDrawerDiscardConfirm(false);
     setLinkMode('crm');
     setUnlinkedName('');
     setUnlinkedContactInfo('');
@@ -3267,7 +3287,136 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
   const [showDraftAndPurposeToggle, setShowDraftAndPurposeToggle] = useState(false);
   const [showGovernanceToggle, setShowGovernanceToggle] = useState(false);
 
-  // Layered LIFO Escape dismissal via central escapeStack (nested GeminiKeyModal registers at ESCAPE_PRIORITY_NESTED_MODAL)
+  // Normalized dirty snapshot covering editable activity fields so clean closes bypass confirmation
+  const drawerDirtySnapshot = useMemo(() => {
+    return JSON.stringify({
+      isInternalOps,
+      internalTitle: internalTitle.trim(),
+      internalCategory,
+      internalRequester,
+      internalDurationMinutes: Number(internalDurationMinutes) || 0,
+      internalDeliverableUrl: internalDeliverableUrl.trim(),
+      channel,
+      status,
+      outcome,
+      purpose,
+      notes: notes.trim(),
+      whatsappDraft: whatsappDraft.trim(),
+      activityDate,
+      followupDate,
+      followUpChannel,
+      emailSubject: emailSubject.trim(),
+      locationOrLink: locationOrLink.trim(),
+      followupIntent: followupIntent.trim(),
+      isDnc,
+      linkMode,
+      unlinkedName: unlinkedName.trim(),
+      unlinkedContactInfo: unlinkedContactInfo.trim(),
+      expressCompanyName: expressCompanyName.trim(),
+      expressLegalSuffix,
+      expressCity: expressCity.trim(),
+      expressIndustryParent,
+      expressIndustryType,
+      expressCountry,
+      expressCompanyPhones: expressCompanyPhones.map((p) => ({ label: p.label, number: p.number.trim() })),
+      expressCompanyEmails: expressCompanyEmails.map((e) => ({ label: e.label, email: e.email.trim() })),
+      expressCompanyLinks: expressCompanyLinks.map((l) => ({ label: l.label, url: l.url.trim() })),
+      expressContactName: expressContactName.trim(),
+      expressContactRole: expressContactRole.trim(),
+      expressContactPhones: expressContactPhones.map((p) => ({ label: p.label, number: p.number.trim() })),
+      expressContactEmails: expressContactEmails.map((e) => ({ label: e.label, email: e.email.trim() })),
+      expressRelationship,
+      expressTemperature,
+      crmTargetType,
+      selectedCompanyId,
+      selectedCompanyName: selectedCompanyName.trim(),
+      selectedContactId,
+      selectedContactName: selectedContactName.trim(),
+      selectedContactPhone: selectedContactPhone.trim(),
+      selectedContactEmail: selectedContactEmail.trim(),
+      selectedEnquiryId,
+      newContactDesignation: newContactDesignation.trim(),
+      isAddingNewContact,
+      isAddingNewContactPhone,
+      isAddingNewCompanyLine
+    });
+  }, [
+    isInternalOps,
+    internalTitle,
+    internalCategory,
+    internalRequester,
+    internalDurationMinutes,
+    internalDeliverableUrl,
+    channel,
+    status,
+    outcome,
+    purpose,
+    notes,
+    whatsappDraft,
+    activityDate,
+    followupDate,
+    followUpChannel,
+    emailSubject,
+    locationOrLink,
+    followupIntent,
+    isDnc,
+    linkMode,
+    unlinkedName,
+    unlinkedContactInfo,
+    expressCompanyName,
+    expressLegalSuffix,
+    expressCity,
+    expressIndustryParent,
+    expressIndustryType,
+    expressCountry,
+    expressCompanyPhones,
+    expressCompanyEmails,
+    expressCompanyLinks,
+    expressContactName,
+    expressContactRole,
+    expressContactPhones,
+    expressContactEmails,
+    expressRelationship,
+    expressTemperature,
+    crmTargetType,
+    selectedCompanyId,
+    selectedCompanyName,
+    selectedContactId,
+    selectedContactName,
+    selectedContactPhone,
+    selectedContactEmail,
+    selectedEnquiryId,
+    newContactDesignation,
+    isAddingNewContact,
+    isAddingNewContactPhone,
+    isAddingNewCompanyLine
+  ]);
+
+  currentDrawerSnapshotRef.current = drawerDirtySnapshot;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (needsDrawerBaselineCaptureRef.current || drawerBaselineSnapshotRef.current === null) {
+      drawerBaselineSnapshotRef.current = drawerDirtySnapshot;
+      needsDrawerBaselineCaptureRef.current = false;
+    }
+  }, [isOpen, drawerDirtySnapshot]);
+
+  const isDrawerDirty =
+    isOpen &&
+    !needsDrawerBaselineCaptureRef.current &&
+    drawerBaselineSnapshotRef.current !== null &&
+    drawerDirtySnapshot !== drawerBaselineSnapshotRef.current;
+
+  const requestDrawerClose = () => {
+    if (isSubmitting) return;
+    if (isDrawerDirty) {
+      setShowDrawerDiscardConfirm(true);
+      return;
+    }
+    onClose();
+  };
+
   useEscapeLayer(
     isOpen,
     () => {
@@ -3288,6 +3437,10 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
       ) {
         return false;
       }
+      if (isDrawerDirty) {
+        setShowDrawerDiscardConfirm(true);
+        return true;
+      }
       onClose();
     },
     ESCAPE_PRIORITY_STUDIO
@@ -3305,7 +3458,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
         } flex justify-end items-end sm:items-start`}
       >
         {/* Backdrop click to close */}
-        <div className="absolute inset-0 w-screen h-screen min-h-[100dvh]" onClick={onClose} />
+        <div className="absolute inset-0 w-screen h-screen min-h-[100dvh]" onClick={requestDrawerClose} />
 
         <motion.div
           initial={{ x: '100%' }}
@@ -3355,7 +3508,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
               )}
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestDrawerClose}
                 aria-label="Close Activity Logger"
                 title="Close (Esc)"
                 className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer shrink-0"
@@ -5744,7 +5897,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestDrawerClose}
                 className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition-colors cursor-pointer"
               >
                 Cancel
@@ -5787,6 +5940,17 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
           onClose={() => setShowGeminiKeyModal(false)}
         />
       )}
+
+      <DiscardChangesModal
+        isOpen={showDrawerDiscardConfirm}
+        onKeepEditing={() => setShowDrawerDiscardConfirm(false)}
+        onDiscard={() => {
+          setShowDrawerDiscardConfirm(false);
+          onClose();
+        }}
+        title="Discard unsaved activity?"
+        message="You have unsaved notes or details in this activity log. Closing now will discard them."
+      />
     </AnimatePresence>
   );
 };
