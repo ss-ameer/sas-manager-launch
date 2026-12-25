@@ -1047,6 +1047,7 @@ export default function EnquiryForm({
     return (
       <button
         type="button"
+        tabIndex={-1}
         onClick={cycleSort}
         className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border transition inline-flex items-center gap-0.5 align-middle cursor-pointer shrink-0 ${
           isActive
@@ -7520,7 +7521,12 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                 </div>
 
                 {/* Contact lookup */}
-                <div className="min-w-0">
+                <div
+                  id="field-contact"
+                  className={`min-w-0 scroll-mt-4 ${
+                    getHighlightClasses('contact') ? `rounded-xl p-1 -m-1 ${getHighlightClasses('contact')}` : ''
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2 mb-1.5 min-h-[28px]">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider truncate">
@@ -8822,7 +8828,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                   return (
                     <div
                       key={index}
-                      className="@container bg-slate-50/50 dark:bg-slate-800/30 border border-slate-200/90 dark:border-slate-700/80 p-4 rounded-xl space-y-3"
+                      id={`field-line_item_${index}`}
+                      className={`@container scroll-mt-4 bg-slate-50/50 dark:bg-slate-800/30 border border-slate-200/90 dark:border-slate-700/80 p-4 rounded-xl space-y-3 ${getHighlightClasses(`line_item_${index}`)}`}
                     >
                       {/* 1. Card Header Strip + 2. Optional Variant Family Bar */}
                       <div className="space-y-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-700/80">
@@ -9144,7 +9151,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                             {/* 3. Row 1 — Core Commercial (Always Visible) */}
                             <div className="grid grid-cols-12 gap-2.5 items-end">
                               {/* Item Name / Heading */}
-                              <div className="col-span-12 sm:col-span-5 min-w-0">
+                              <div className="col-span-12 @xl:col-span-5 min-w-0">
                                 <div className="flex items-center justify-between gap-2 h-5 mb-1 min-w-0">
                                   <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider truncate">
                                     Item Name / Heading
@@ -9152,6 +9159,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                   {!item.item_name?.trim() && item.description?.trim() && (
                                     <button
                                       type="button"
+                                      tabIndex={-1}
                                       onClick={() => {
                                         const parsed = parseLineItemTitleAndSpec(item.description, item.item_name);
                                         const updated = [...lineItems];
@@ -9180,7 +9188,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                               </div>
 
                               {/* Qty */}
-                              <div className="col-span-4 sm:col-span-2 min-w-0">
+                              <div className="col-span-4 @xl:col-span-2 min-w-0">
                                 <div className="flex items-center justify-between h-5 mb-1">
                                   <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
                                     Qty
@@ -9196,7 +9204,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                               </div>
 
                               {/* Unit */}
-                              <div className="col-span-4 sm:col-span-2 min-w-0">
+                              <div className="col-span-4 @xl:col-span-2 min-w-0">
                                 <div className="flex items-center justify-between h-5 mb-1">
                                   <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
                                     Unit
@@ -9215,13 +9223,14 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                               </div>
 
                               {/* Selling Unit Price + Live Line Total Badge */}
-                              <div className="col-span-4 sm:col-span-3 min-w-0">
+                              <div className="col-span-4 @xl:col-span-3 min-w-0">
                                 <div className="flex items-center justify-between gap-1 h-5 mb-1 min-w-0">
                                   <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">
                                     Rate ({formCurrency})
                                   </label>
                                   <button
                                     type="button"
+                                    tabIndex={-1}
                                     onClick={() => setLinePanelOverride(index, 'cost', !isCostOpen)}
                                     className="text-[10px] font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-1.5 py-0.2 rounded border border-blue-200/70 dark:border-blue-800/70 whitespace-nowrap shrink-0 cursor-pointer transition"
                                     title="Line Total = Qty × Selling Price (click to toggle Cost & Margin)"
@@ -9244,7 +9253,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
                             {/* 4. Row 2 — Core Identity, Delivery & Optional Part / Section Strip */}
                             {!isDiscountItem ? (
-                              <div className="grid grid-cols-2 xl:grid-cols-5 gap-2.5">
+                              <div className="grid grid-cols-2 @lg:grid-cols-3 @3xl:grid-cols-5 gap-2.5">
                                 {!isServiceOrFee && (
                                   <>
                                     <div className="min-w-0">
@@ -9318,8 +9327,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                                 </div>
                               </div>
                             ) : (
-                              <div className="grid grid-cols-2 xl:grid-cols-5 gap-2.5">
-                                <div className="min-w-0 col-span-2 xl:col-span-2">
+                              <div className="grid grid-cols-2 @lg:grid-cols-3 @3xl:grid-cols-5 gap-2.5">
+                                <div className="min-w-0 col-span-2 @3xl:col-span-2">
                                   <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 truncate">
                                     Part / Section
                                   </label>

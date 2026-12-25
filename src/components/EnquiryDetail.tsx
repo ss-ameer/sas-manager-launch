@@ -3096,6 +3096,17 @@ export default function EnquiryDetail({
     const nextItems = [...baseList, newItem];
     setDraftLineItems(nextItems);
     setShowQuickCatalogPicker(false);
+    if (isInlineEditingItems) {
+      if (triggerToast) {
+        triggerToast(
+          isBaseTemplate
+            ? `Inserted Custom / Base Template "${p.name || p.product_type}" into draft items. Click Save Items to persist.`
+            : `Added "${p.name || p.product_type}" to draft items. Click Save Items to persist.`,
+          'info'
+        );
+      }
+      return;
+    }
     void persistLineItemsImmediately(nextItems, { silentToast: true });
     if (triggerToast) {
       triggerToast(
@@ -3122,7 +3133,11 @@ export default function EnquiryDetail({
       option: activeOptionTab !== 'ALL' ? activeOptionTab : 'Default / Included',
       attributes: []
     };
-    setDraftLineItems((prev) => [...prev, newItem]);
+    const baseItems = isInlineEditingItems ? draftLineItems : (currentEnquiry.line_items || []);
+    if (!isInlineEditingItems) {
+      inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(baseItems);
+    }
+    setDraftLineItems([...baseItems, newItem]);
     setIsInlineEditingItems(true);
   };
 
@@ -3380,6 +3395,9 @@ export default function EnquiryDetail({
       }
       return li;
     });
+    if (!isInlineEditingItems) {
+      inlineEditBaselineRef.current = serializeInlineLineItemsForDirtyCheck(source);
+    }
     setDraftLineItems(cleaned);
     setIsInlineEditingItems(true);
     if (triggerToast) {
@@ -5354,25 +5372,16 @@ export default function EnquiryDetail({
       {filteredHubDocuments.length > 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
           <div className="w-full overflow-x-auto">
-            <table className="w-full table-fixed min-w-[620px] text-left border-collapse text-xs">
-              <colgroup>
-                <col className="w-[46px]" />
-                <col className="w-auto" />
-                <col className="w-[46px]" />
-                <col className="w-[88px]" />
-                <col className="w-[114px]" />
-                <col className="w-[78px]" />
-                <col className="w-[186px]" />
-              </colgroup>
+            <table className="w-full min-w-[680px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-100/80 border-b border-slate-200 text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                  <th className="py-2.5 pl-3 pr-1.5 font-bold whitespace-nowrap">Type</th>
-                  <th className="py-2.5 px-2 font-bold whitespace-nowrap">Reference Code</th>
-                  <th className="py-2.5 px-1.5 font-bold whitespace-nowrap">Rev #</th>
-                  <th className="py-2.5 px-2 font-bold whitespace-nowrap">Created Date</th>
-                  <th className="py-2.5 px-2 font-bold text-right whitespace-nowrap">Total Amount</th>
-                  <th className="py-2.5 px-1.5 font-bold whitespace-nowrap">Status</th>
-                  <th className="py-2.5 pl-1.5 pr-3 font-bold text-right whitespace-nowrap">Actions</th>
+                  <th className="w-px py-2.5 pl-3 pr-1.5 font-bold whitespace-nowrap">Type</th>
+                  <th className="py-2.5 px-2 font-bold whitespace-nowrap min-w-[140px]">Reference Code</th>
+                  <th className="w-px py-2.5 px-1.5 font-bold whitespace-nowrap">Rev #</th>
+                  <th className="w-px py-2.5 px-2 font-bold whitespace-nowrap">Created Date</th>
+                  <th className="w-px py-2.5 px-2 font-bold text-right whitespace-nowrap">Total Amount</th>
+                  <th className="w-px py-2.5 px-1.5 font-bold whitespace-nowrap">Status</th>
+                  <th className="w-px py-2.5 pl-2 pr-3 font-bold text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -5444,8 +5453,8 @@ export default function EnquiryDetail({
                         </span>
                       </td>
 
-                      <td className="py-2.5 px-2 align-middle overflow-hidden">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                      <td className="py-2.5 px-2 align-middle overflow-hidden max-w-[240px]">
+                        <div className="flex items-center gap-1.5 min-w-0 max-w-[240px]">
                           <HoverScrollText
                             text={q.formatted_quote_ref || '—'}
                             containerClassName="min-w-0 flex-1"
@@ -5535,8 +5544,8 @@ export default function EnquiryDetail({
                         )}
                       </td>
 
-                      <td className="py-2.5 pl-1.5 pr-3 whitespace-nowrap text-right align-middle">
-                        <div className="inline-flex items-center justify-end gap-1">
+                      <td className="w-px py-2.5 pl-2 pr-3 whitespace-nowrap text-right align-middle">
+                        <div className="inline-flex items-center justify-end gap-1 shrink-0">
                           {linkedEnqId && linkedEnqId !== currentEnquiry.id && onSelectEnquiry ? (
                             <button
                               type="button"
@@ -7560,7 +7569,13 @@ export default function EnquiryDetail({
               )}
 
               {/* Line Items Toolbar: Quick Add Catalog, Custom Item, & Inline Edit Controls */}
-              <div className="border-b border-slate-100 pb-3 space-y-2.5">
+              <div
+                className={
+                  isInlineEditingItems
+                    ? 'sticky top-0 z-20 -mx-6 px-6 py-3 bg-white/95 backdrop-blur-xs border-b border-blue-200/80 shadow-xs space-y-2.5'
+                    : 'border-b border-slate-100 pb-3 space-y-2.5'
+                }
+              >
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center space-x-2 text-xs text-slate-500 font-mono">
                     <ListOrdered className="w-4 h-4 text-blue-600" />
@@ -8211,16 +8226,16 @@ export default function EnquiryDetail({
                                     const nextItems = draftLineItems.map((li, i) =>
                                       i === idx ? merged : li
                                     );
-                                    void persistLineItemsImmediately(nextItems, { silentToast: true });
+                                    setDraftLineItems(nextItems);
                                     if (triggerToast) {
                                       const skuLabel = chosenProd.sku || chosenProd.name || 'Catalog SKU';
                                       if (wasPopulated) {
                                         triggerToast(
-                                          `Linked to SKU ${skuLabel} — kept your custom quote price & specs intact. Use the SKU Sync menu to Save as Variant, Push to Catalog, or Pull Catalog Defaults.`,
+                                          `Linked draft item to SKU ${skuLabel} — kept your custom quote price & specs intact. Click Save Items to persist.`,
                                           'info'
                                         );
                                       } else {
-                                        triggerToast(`Linked line item to SKU ${skuLabel}.`, 'success');
+                                        triggerToast(`Linked draft item to SKU ${skuLabel}. Click Save Items to persist.`, 'info');
                                       }
                                     }
                                   }}
@@ -8263,7 +8278,7 @@ export default function EnquiryDetail({
                                     const nextItems = draftLineItems.map((li, i) =>
                                       i === idx ? { ...li, ...patch } : li
                                     );
-                                    void persistLineItemsImmediately(nextItems, { silentToast: true });
+                                    setDraftLineItems(nextItems);
                                   }}
                                 />
                                 <button
@@ -8281,7 +8296,7 @@ export default function EnquiryDetail({
                                           }
                                         : li
                                     );
-                                    void persistLineItemsImmediately(nextItems, { silentToast: true });
+                                    setDraftLineItems(nextItems);
                                   }}
                                   className="text-[10px] text-slate-400 hover:text-rose-600 underline cursor-pointer px-1 shrink-0"
                                   title="Unlink from Catalog SKU"
@@ -8380,7 +8395,7 @@ export default function EnquiryDetail({
                               const nextItems = draftLineItems.map((li, i) =>
                                 i === idx ? { ...li, ...nextItem } : li
                               );
-                              void persistLineItemsImmediately(nextItems, { silentToast: true });
+                              setDraftLineItems(nextItems);
                             }}
                           />
                         )}
@@ -8705,7 +8720,7 @@ export default function EnquiryDetail({
                               const nextItems = draftLineItems.map((li, i) =>
                                 i === idx ? { ...li, ...patch } : li
                               );
-                              void persistLineItemsImmediately(nextItems, { silentToast: true });
+                              setDraftLineItems(nextItems);
                             }}
                           />
                         </div>
@@ -10984,6 +10999,11 @@ export default function EnquiryDetail({
                 ? newProduct.attributes
                 : sourceItems[idx].attributes
           };
+
+          if (saveToCatalogState.isFromDraft || isInlineEditingItems) {
+            setDraftLineItems(sourceItems);
+            return;
+          }
 
           await persistLineItemsImmediately(sourceItems, {
             extraCatalogProducts: [newProduct],
