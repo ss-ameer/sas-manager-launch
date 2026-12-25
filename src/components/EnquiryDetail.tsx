@@ -51,6 +51,7 @@ import { resolvePdfFilename } from '../utils/quotationTokenResolver';
 import EnquiryCollaboratorsModal from './EnquiryCollaboratorsModal';
 import { CreateCompanyModal } from './companies/CreateCompanyModal';
 import { DiscardChangesModal } from './common/DiscardChangesModal';
+import { resolveLineItemSectionLabel } from '../utils/quotationEngine';
 import {
   parseLineItemTitleAndSpec,
   hasCatalogDrift,
@@ -8093,6 +8094,17 @@ export default function EnquiryDetail({
               {isInlineEditingItems ? (
                 /* Full-Parity Inline Editor Mode for Line Items */
                 <div className="space-y-3">
+                  <datalist id="detail-line-section-suggestions">
+                    {Array.from(
+                      new Set(
+                        draftLineItems
+                          .map((li) => resolveLineItemSectionLabel(li))
+                          .filter((lbl): lbl is string => Boolean(lbl))
+                      )
+                    ).map((secLabel) => (
+                      <option key={secLabel} value={secLabel} />
+                    ))}
+                  </datalist>
                   {draftLineItems.map((item, idx) => {
                     const matchedProduct = (products || []).find(
                       (p) =>
@@ -8430,8 +8442,8 @@ export default function EnquiryDetail({
                           </div>
                         </div>
 
-                        {/* Row 3: Lead Time, Option Scope, Brand / Make, Model / Part #, Origin & HS Code */}
-                        <div className="grid grid-cols-2 @[520px]:grid-cols-3 @[860px]:grid-cols-6 gap-2.5 items-start min-w-0">
+                        {/* Row 3: Lead Time, Option Scope, Part / Section, Brand / Make, Model / Part #, Origin & HS Code */}
+                        <div className="grid grid-cols-2 @[520px]:grid-cols-3 @[860px]:grid-cols-4 gap-2.5 items-start min-w-0">
                           <div className="min-w-0">
                             <div className="h-4 flex items-center mb-1 min-w-0">
                               <label className="text-[10px] font-mono uppercase font-semibold text-slate-500 truncate">Lead Time</label>
@@ -8540,6 +8552,19 @@ export default function EnquiryDetail({
                                 </div>
                               );
                             })()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="h-4 flex items-center mb-1 min-w-0">
+                              <label className="text-[10px] font-mono uppercase font-semibold text-slate-500 truncate">Part / Section</label>
+                            </div>
+                            <input
+                              type="text"
+                              list="detail-line-section-suggestions"
+                              value={item.section ?? ''}
+                              placeholder="Optional (e.g. 550 CMD SWRO)"
+                              onChange={(e) => handleDraftItemChange(idx, 'section', e.target.value)}
+                              className="w-full min-w-0 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-sans text-slate-800 focus:outline-none focus:border-blue-500"
+                            />
                           </div>
                           <div className="min-w-0">
                             <div className="h-4 flex items-center mb-1 min-w-0">
@@ -8816,6 +8841,7 @@ export default function EnquiryDetail({
                     const lineMarginPct = !isMaskedForBasic && sell > 0 && cost > 0 ? ((sell - cost) / sell) * 100 : null;
                     const parsedDisplay = parseLineItemTitleAndSpec(item.item_name, item.description);
                     const isDrifted = matchedProduct ? hasCatalogDrift(item, matchedProduct, currentEnquiry.currency) : false;
+                    const itemSectionLabel = resolveLineItemSectionLabel(item);
 
                     const rawOpt = ((item as any).option_designation || item.option || '').trim();
                     const currentOpt = (!rawOpt || rawOpt === 'Default / Included') ? 'Default / Included' : rawOpt;
@@ -8914,10 +8940,18 @@ export default function EnquiryDetail({
                                 )}
 
                                 {item.item_type === 'charge' || item.item_type === 'discount' || item.product_type === 'Service / Charge' ? (
-                                  <div className="min-w-0 flex-1 pt-0.5">
+                                  <div className="min-w-0 flex-1 pt-0.5 flex flex-wrap items-center gap-1.5">
                                     <span className="inline-flex items-center gap-1 text-xs bg-amber-50 border border-amber-200 text-amber-800 font-bold px-2 py-0.5 rounded font-mono max-w-full truncate">
                                       <span>Charge:</span> {item.charge_type || item.product_type}
                                     </span>
+                                    {itemSectionLabel && (
+                                      <span
+                                        className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/80 shrink-0 truncate max-w-[200px]"
+                                        title={`Part / Section: ${itemSectionLabel}`}
+                                      >
+                                        Part: {itemSectionLabel}
+                                      </span>
+                                    )}
                                   </div>
                                 ) : (
                                   <div className="min-w-0 flex-1 pt-0.5">
@@ -8957,6 +8991,14 @@ export default function EnquiryDetail({
                             {/* Row 2: Metadata, Specs, Stock & Catalog Sync Strip */}
                             {!(item.item_type === 'charge' || item.item_type === 'discount' || item.product_type === 'Service / Charge') && (
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-6 min-w-0 text-xs text-slate-500">
+                                {itemSectionLabel && (
+                                  <span
+                                    className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/80 shrink-0 truncate max-w-[220px]"
+                                    title={`Part / Section: ${itemSectionLabel}`}
+                                  >
+                                    Part: {itemSectionLabel}
+                                  </span>
+                                )}
                                 {canEditEnquiry(user, activeWorkspace, currentEnquiry) && !matchedProduct && (
                                   <button
                                     type="button"

@@ -9,6 +9,7 @@ import {
   ESCAPE_PRIORITY_BLOCKING_DIALOG
 } from '../../utils/escapeStack';
 import { DiscardChangesModal } from '../common/DiscardChangesModal';
+import { resolveLineItemSectionLabel } from '../../utils/quotationEngine';
 import {
   resolveStudioHydrationTargetKey,
   shouldRunStudioHydration,
@@ -1487,7 +1488,31 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       ? 'content'
       : 'structure'
   );
-  const [isLeftDrawerOpen, setIsLeftDrawerOpen] = useState<boolean>(true);
+  const [studioViewportWidth, setStudioViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleViewportResize = () => setStudioViewportWidth(window.innerWidth);
+    window.addEventListener('resize', handleViewportResize);
+    return () => window.removeEventListener('resize', handleViewportResize);
+  }, []);
+  const isNarrowStudioViewport = studioViewportWidth < 1024;
+  const isWideDualDrawerViewport = studioViewportWidth >= 1400;
+
+  const [isLeftDrawerOpen, setIsLeftDrawerOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024
+  );
+
+  const openLeftDrawer = useCallback((tab?: 'structure' | 'content') => {
+    if (tab) {
+      setActiveLeftTab(tab);
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 1400) {
+      setSelectedSection(null);
+    }
+    setIsLeftDrawerOpen(true);
+  }, []);
   const [highlightDocMetaCard, setHighlightDocMetaCard] = useState<boolean>(false);
   const pieceInputRefs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
   const activeListItemIndexRef = useRef<Record<string, number>>({});
@@ -2130,6 +2155,9 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       setInspectorSubTarget(null);
     }
 
+    if (normalizedSection && typeof window !== 'undefined' && window.innerWidth < 1400) {
+      setIsLeftDrawerOpen(false);
+    }
     setSelectedSection(normalizedSection);
   };
 
@@ -2162,6 +2190,9 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     if (selectedSection === id) {
       setSelectedSection(null);
     } else {
+      if (typeof window !== 'undefined' && window.innerWidth < 1400) {
+        setIsLeftDrawerOpen(false);
+      }
       setFocusedBlockStyleTarget(`block:${id}`);
       setSelectedSection(id);
     }
@@ -2183,6 +2214,9 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       section === 'subject' ||
       section === 'footer'
     ) {
+      if (typeof window !== 'undefined' && window.innerWidth < 1400) {
+        setIsLeftDrawerOpen(false);
+      }
       setSelectedSection(section);
       if (section === 'items_table') {
         // preserve current focusedItemIndex if already inspecting an item
@@ -3771,18 +3805,46 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   const [focusedOfferStyleTarget, setFocusedOfferStyleTarget] = useState<string>('offer_card');
   const [blockInspectorTab, setBlockInspectorTab] = useState<'content' | 'style'>('content');
 
+  const previewContentRef = useRef<HTMLDivElement | null>(null);
+  const [previewNaturalHeight, setPreviewNaturalHeight] = useState<number>(0);
+
+  // Measure unscaled A4 preview content height so the outer wrapper matches scaled height with zero ghost scroll gap
+  useEffect(() => {
+    const el = previewContentRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = el.offsetHeight;
+      if (h > 0) {
+        setPreviewNaturalHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Below 1400px, prevent Left Drawer and Right Inspector from staying pinned simultaneously
+  useEffect(() => {
+    if (!isWideDualDrawerViewport && isLeftDrawerOpen && isRightDrawerOpen) {
+      setIsLeftDrawerOpen(false);
+    }
+  }, [isWideDualDrawerViewport, isLeftDrawerOpen, isRightDrawerOpen]);
+
   useEffect(() => {
     const computeAutoScale = () => {
       if (!previewScrollRef.current) return;
       const containerWidth = previewScrollRef.current.clientWidth;
       const containerHeight = previewScrollRef.current.clientHeight;
       if (containerWidth <= 0) return;
-      const availableWidth = Math.max(240, containerWidth - 48);
-      const maxHorizontalScale = Number(Math.min(1.0, Math.max(0.40, availableWidth / 794)).toFixed(2));
+      const horizPadding = containerWidth < 640 ? 24 : 48;
+      const availableWidth = Math.max(240, containerWidth - horizPadding);
+      const maxHorizontalScale = Number(Math.min(1.0, Math.max(0.32, availableWidth / 794)).toFixed(2));
       if (isFitModeActive && containerHeight > 0) {
         const availableHeight = Math.max(320, containerHeight - 48);
         const heightScale = availableHeight / 1123;
-        const fitScale = Math.min(1.0, Math.max(0.45, Number(Math.min(maxHorizontalScale, heightScale).toFixed(2))));
+        const fitScale = Math.min(1.0, Math.max(0.35, Number(Math.min(maxHorizontalScale, heightScale).toFixed(2))));
         setZoomScale(fitScale);
         return;
       }
@@ -6071,7 +6133,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         option: optLabel || undefined,
         option_group: optLabel && optLabel !== 'Default / Included' && optLabel !== 'Baseline / All' ? optLabel : undefined,
         option_scope_notes: li.option_scope_notes || prevIt?.option_scope_notes || undefined,
-        section: li.section || prevIt?.section || undefined,
+        section: li.section !== undefined ? (li.section || undefined) : (prevIt?.section || undefined),
         is_composite_set: li.is_composite_set ?? prevIt?.is_composite_set,
         sub_components: li.sub_components ?? prevIt?.sub_components,
         package_pricing_mode: li.package_pricing_mode ?? prevIt?.package_pricing_mode,
@@ -10973,7 +11035,13 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setIsLeftDrawerOpen((prev) => !prev)}
+                onClick={() => {
+                  if (isLeftDrawerOpen) {
+                    setIsLeftDrawerOpen(false);
+                  } else {
+                    openLeftDrawer();
+                  }
+                }}
                 className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   isLeftDrawerOpen
                     ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
@@ -11125,6 +11193,9 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                   if (isRightDrawerOpen) {
                     setSelectedSection(null);
                   } else {
+                    if (typeof window !== 'undefined' && window.innerWidth < 1400) {
+                      setIsLeftDrawerOpen(false);
+                    }
                     setLayoutBlocks((prev) =>
                       ensureSpecializedDocumentBlocks(prev, documentType, blockStyle)
                     );
@@ -11241,11 +11312,23 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
           </div>
         )}
 
-        {/* Modal Body: Three-Pane Simultaneous Split Layout */}
-        <div className="flex-1 flex flex-col lg:flex-row overflow-hidden print:overflow-visible print:block print:w-full">
-          {/* Left Column: Form Controls & Customization (380px width so both drawers can stay open together) */}
+        {/* Modal Body: Responsive Split Layout (Overlay drawers < 1024px, Single-Side < 1400px, Dual-Pinned >= 1400px) */}
+        <div className="relative flex-1 flex flex-col lg:flex-row overflow-hidden print:overflow-visible print:block print:w-full">
+          {/* Tablet / Mobile (< 1024px) Overlay Dismiss Scrim so A4 Preview always stays visible behind drawers */}
+          {isNarrowStudioViewport && (isLeftDrawerOpen || isRightDrawerOpen) && (
+            <div
+              onClick={() => {
+                setIsLeftDrawerOpen(false);
+                setSelectedSection(null);
+              }}
+              className="lg:hidden absolute inset-0 bg-slate-950/30 backdrop-blur-[1px] z-20 print:hidden"
+              aria-hidden="true"
+            />
+          )}
+
+          {/* Left Column: Form Controls & Customization (Overlay on < 1024px, Pinned Column on >= 1024px) */}
           {isLeftDrawerOpen && (
-          <div className="w-full lg:w-[360px] xl:w-[380px] bg-white border-r border-slate-200 flex flex-col shrink-0 overflow-y-auto print:hidden animate-in slide-in-from-left-4 duration-150">
+          <div className="absolute inset-y-0 left-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-r border-slate-200 shadow-2xl lg:shadow-none flex flex-col shrink-0 z-30 lg:z-10 overflow-y-auto print:hidden animate-in slide-in-from-left-4 duration-150">
             {/* Sticky Top Bar: Compact Preset Selector + 2-Tab Mode Switcher */}
             <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3.5 pt-2.5 pb-2 space-y-2">
               {/* Compact Preset Bar */}
@@ -15962,7 +16045,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                     {bothDrawersOpen ? (
                       <button
                         type="button"
-                        onClick={() => setActiveLeftTab('structure')}
+                        onClick={() => openLeftDrawer('structure')}
                         className="hidden md:inline-flex items-center justify-center p-1.5 bg-white hover:bg-blue-50 border border-slate-300 rounded-lg text-blue-600 transition cursor-pointer shrink-0 shadow-2xs"
                         title={`PDF Filename: ${resolvedPdfFilename}.pdf (Click to configure preset pattern)`}
                       >
@@ -15970,7 +16053,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                       </button>
                     ) : (
                       <div
-                        onClick={() => setActiveLeftTab('structure')}
+                        onClick={() => openLeftDrawer('structure')}
                         className="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-300 rounded-lg text-slate-700 text-xs transition cursor-pointer min-w-0 flex-1 max-w-[140px] 2xl:max-w-[260px] shadow-2xs group"
                         title={`PDF Filename: ${resolvedPdfFilename}.pdf (Click to configure preset pattern)`}
                       >
@@ -16105,7 +16188,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setActiveLeftTab('deal');
+                                      openLeftDrawer('content');
                                       setShowPreFlightPopover(false);
                                     }}
                                     className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold shrink-0 cursor-pointer"
@@ -16164,16 +16247,31 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
               >
                 <div
                   style={{
-                    width: `${Math.round(794 * zoomScale)}px`
+                    width: `${Math.round(794 * zoomScale)}px`,
+                    ...(previewNaturalHeight > 0
+                      ? { height: `${Math.ceil(previewNaturalHeight * zoomScale)}px` }
+                      : {})
                   }}
-                  className="mx-auto flex justify-center shrink-0 overflow-visible max-w-full"
+                  className="relative mx-auto flex justify-center items-start shrink-0 overflow-visible max-w-full"
                 >
                   <div
-                    style={{
-                      transform: `scale(${zoomScale})`,
-                      transformOrigin: 'top center',
-                      transition: 'transform 0.1s ease-out'
-                    }}
+                    ref={previewContentRef}
+                    style={
+                      previewNaturalHeight > 0
+                        ? {
+                            position: 'absolute',
+                            top: 0,
+                            left: '50%',
+                            transform: `translateX(-50%) scale(${zoomScale})`,
+                            transformOrigin: 'top center',
+                            transition: 'transform 0.1s ease-out'
+                          }
+                        : {
+                            transform: `scale(${zoomScale})`,
+                            transformOrigin: 'top center',
+                            transition: 'transform 0.1s ease-out'
+                          }
+                    }
                     className="preview-canvas-wrapper inline-block origin-top shrink-0 flex-shrink-0 w-[210mm] max-w-[210mm] print:hidden text-left"
                   >
                     <QuotationDocument
@@ -16221,7 +16319,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
               {/* Retractable Right-Side Contextual Header Inspector Drawer */}
               {selectedSection === 'header' && (
-                <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                   {/* Drawer Header */}
                   <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between sticky top-0 z-10">
                     <div className="flex items-center gap-2 min-w-0">
@@ -17549,7 +17647,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
               {/* Retractable Right-Side Contextual Recipient Info Inspector Drawer */}
               {(selectedSection === 'recipient_info' || selectedSection === 'recipient_meta') && (
-                <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                   {/* Drawer Header */}
                   <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between sticky top-0 z-10">
                     <div className="flex items-center gap-2 min-w-0">
@@ -18430,7 +18528,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
               {/* Retractable Right-Side Contextual Commercial Offer Inspector Drawer */}
               {selectedSection === 'quote_meta' && (
-                <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                   {/* Drawer Header */}
                   <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between sticky top-0 z-10">
                     <div className="flex items-center gap-2 min-w-0">
@@ -19746,7 +19844,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
               {/* Retractable Right-Side Contextual Project Subject Banner Inspector Drawer */}
               {selectedSection === 'subject' && (
-                <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                   {/* Drawer Header */}
                   <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between sticky top-0 z-10">
                     <div className="flex items-center gap-2 min-w-0">
@@ -19881,7 +19979,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
               {/* Retractable Right-Side Contextual Footer & Legal Inspector Drawer */}
               {selectedSection === 'footer' && (
-                <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                   {/* Drawer Header */}
                   <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between sticky top-0 z-10">
                     <div className="flex items-center gap-2 min-w-0">
@@ -20269,7 +20367,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
 
               {/* Retractable Right-Side Contextual Table Inspector Drawer */}
               {selectedSection === 'items_table' && (
-                <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                   {/* Unified Sticky Drawer Header (2-Row Header + Optional Bulk Edit Drawer + Sub-Bar) */}
                   <div className="sticky top-0 z-20 bg-white border-b border-slate-200 shadow-2xs">
                     {/* Row 1: Uncrushed Title + Subtitle + Close Button */}
@@ -20924,25 +21022,51 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                                 </span>
                               </div>
 
-                              {/* Lead Time / Delivery */}
-                              <div className="min-w-0">
-                                <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                                  Lead Time / Delivery
-                                </label>
-                                <input
-                                  type="text"
-                                  value={effectiveLeadTime}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    updateCurItem({
-                                      lead_time_note: val,
-                                      availability: val,
-                                      ...({ delivery_time: val, lead_time: val } as any)
-                                    });
-                                  }}
-                                  placeholder="e.g. Ex-Stock, 2-3 Weeks, 4-6 Weeks"
-                                  className="min-w-0 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:ring-2 focus:ring-blue-500"
-                                />
+                              {/* Lead Time / Delivery & Optional Part / Section */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                                <div className="min-w-0">
+                                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                                    Lead Time / Delivery
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={effectiveLeadTime}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      updateCurItem({
+                                        lead_time_note: val,
+                                        availability: val,
+                                        ...({ delivery_time: val, lead_time: val } as any)
+                                      });
+                                    }}
+                                    placeholder="e.g. Ex-Stock, 2-3 Wks"
+                                    className="min-w-0 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5 truncate">
+                                    Part / Section
+                                  </label>
+                                  <input
+                                    type="text"
+                                    list="studio-line-section-suggestions"
+                                    value={curItem.section ?? ''}
+                                    onChange={(e) => updateCurItem({ section: e.target.value })}
+                                    placeholder="Optional (e.g. 550 CMD SWRO)"
+                                    className="min-w-0 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:ring-2 focus:ring-blue-500"
+                                  />
+                                  <datalist id="studio-line-section-suggestions">
+                                    {Array.from(
+                                      new Set(
+                                        quotationLineItems
+                                          .map((li) => resolveLineItemSectionLabel(li))
+                                          .filter((lbl): lbl is string => Boolean(lbl))
+                                      )
+                                    ).map((secLabel) => (
+                                      <option key={secLabel} value={secLabel} />
+                                    ))}
+                                  </datalist>
+                                </div>
                               </div>
 
                               {/* Description / Technical Scope Note */}
@@ -24242,7 +24366,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                     : selectedBlock.id);
 
                 return (
-                  <aside className="w-full lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-xl flex flex-col shrink-0 z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+                  <aside className="absolute inset-y-0 right-0 lg:static lg:inset-auto w-[min(92vw,380px)] lg:w-[360px] xl:w-[380px] bg-white border-l border-slate-300 shadow-2xl lg:shadow-xl flex flex-col shrink-0 z-30 lg:z-20 print:hidden overflow-y-auto animate-in slide-in-from-right-4 duration-200">
                     {/* Drawer Header + Sticky Quick Jump + 2-Tab Switcher */}
                     <div className="p-3 bg-slate-50 border-b border-slate-200 sticky top-0 z-10 space-y-2.5">
                       <div className="flex items-center justify-between">
