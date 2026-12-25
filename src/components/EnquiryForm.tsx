@@ -56,6 +56,7 @@ import { cloneLineItemToNextOption, recalculateCompositeItemTotals, formatSlashS
 import { resolveLineItemSectionLabel } from '../utils/quotationEngine';
 import { ImageLightboxModal } from './common/ImageLightboxModal';
 import { DiscardChangesModal } from './common/DiscardChangesModal';
+import { ConfirmActionModal } from './common/ConfirmActionModal';
 import {
   FileText,
   Building,
@@ -983,6 +984,67 @@ export default function EnquiryForm({
   const [salespersonsSort, setSalespersonsSort] = useState<'default' | 'asc' | 'desc'>('default');
   const [sourcesSort, setSourcesSort] = useState<'default' | 'asc' | 'desc'>('default');
   const [unitsSort, setUnitsSort] = useState<'default' | 'asc' | 'desc'>('default');
+
+  // Non-blocking error/info notification & confirmation modal state (replaces native alert/confirm)
+  const notifyFormMessage = React.useCallback(
+    (message: string, type: 'success' | 'error' | 'info' = 'error') => {
+      if (triggerToast) {
+        triggerToast(message, type);
+      } else {
+        console.warn(`[EnquiryForm:${type}] ${message}`);
+      }
+    },
+    [triggerToast]
+  );
+
+  const confirmResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const [confirmModalState, setConfirmModalState] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    variant?: 'danger' | 'warning' | 'primary';
+  }>({
+    isOpen: false,
+    title: '',
+    message: ''
+  });
+
+  const requestConfirmation = React.useCallback(
+    (opts: {
+      title: string;
+      message: string;
+      confirmLabel?: string;
+      cancelLabel?: string;
+      variant?: 'danger' | 'warning' | 'primary';
+    }): Promise<boolean> => {
+      return new Promise((resolve) => {
+        if (confirmResolverRef.current) {
+          confirmResolverRef.current(false);
+        }
+        confirmResolverRef.current = resolve;
+        setConfirmModalState({ ...opts, isOpen: true });
+      });
+    },
+    []
+  );
+
+  const handleResolveConfirmation = React.useCallback((confirmed: boolean) => {
+    const resolver = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmModalState((prev) => ({ ...prev, isOpen: false }));
+    resolver?.(confirmed);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (confirmResolverRef.current) {
+        confirmResolverRef.current(false);
+        confirmResolverRef.current = null;
+      }
+    };
+  }, []);
 
   // Sorted list selectors
   const sortedSalespersons = React.useMemo(() => {
@@ -3492,7 +3554,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       });
     } catch (err: any) {
       console.error("Upload error:", err);
-      alert(err.message || "Failed to upload file(s). Please try again.");
+      notifyFormMessage(err.message || "Failed to upload file(s). Please try again.", 'error');
     } finally {
       setGeneratingUrl(false);
       setUploadProgress(null);
@@ -3532,7 +3594,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     if (!target) return;
     const storageConfig = activeWorkspace?.settings?.storage;
     if (!storageConfig?.supabaseUrl || !storageConfig?.supabaseAnonKey || !storageConfig?.bucket) {
-      alert('Cloud storage is not configured for this workspace.');
+      notifyFormMessage('Cloud storage is not configured for this workspace.', 'error');
       return;
     }
 
@@ -3545,7 +3607,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         dataUrl = await resolveAttachmentUrl(target);
       }
       if (!dataUrl || !dataUrl.startsWith('data:')) {
-        alert("The local file content could not be found on this device to upload to cloud.");
+        notifyFormMessage("The local file content could not be found on this device to upload to cloud.", 'error');
         return;
       }
 
@@ -3581,7 +3643,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       }
     } catch (err: any) {
       console.error('Failed to promote attachment to cloud:', err);
-      alert(`Promotion failed: ${err.message || 'Unknown error'}`);
+      notifyFormMessage(`Promotion failed: ${err.message || 'Unknown error'}`, 'error');
     } finally {
       setPromotingAttachmentKey(null);
     }
@@ -3700,8 +3762,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
     if (unregisteredEntities.companyResolutionMode === 'link') {
       if (!unregisteredEntities.linkedCompanyId) {
-         alert("Please select a company to link to.");
-         return;
+        notifyFormMessage("Please select a company to link to.", 'error');
+        return;
       }
       const resolvedCompanyId = unregisteredEntities.linkedCompanyId;
       const comp = companies.find(c => c.id === resolvedCompanyId);
@@ -3851,7 +3913,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         await processContactPhase(compRef.id, display_name);
       } catch (err: any) {
         console.error('Error confirming & registering entities:', err);
-        alert('Failed to register new entities: ' + err.message);
+        notifyFormMessage('Failed to register new entities: ' + err.message, 'error');
         return;
       }
     }
@@ -5274,18 +5336,18 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     // Zero-Trust Check: Ensure Viewers cannot generate or mutate proposals
     const userRole = getUserWorkspaceRole(user, activeWorkspace?.id, activeWorkspace);
     if (userRole === 'Viewer') {
-      alert('Access Denied: Viewers do not have permission to create or mutate proposals.');
+      notifyFormMessage('Access Denied: Viewers do not have permission to create or mutate proposals.', 'error');
       return;
     }
 
     // Zero-Trust Check: Ensure non-authorized users cannot mutate enquiries
     if (isReadOnly) {
-      alert('Access Denied: You do not have permission to edit this enquiry.');
+      notifyFormMessage('Access Denied: You do not have permission to edit this enquiry.', 'error');
       return;
     }
 
     if (!activeWorkspace?.id) {
-      alert('Critical Error: Active workspace context lost. Cannot save record.');
+      notifyFormMessage('Critical Error: Active workspace context lost. Cannot save record.', 'error');
       throw new Error("Critical Error: Active workspace context lost. Cannot save record.");
     }
 
@@ -5306,9 +5368,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
           activeCompanyId = existingComp.id;
           setCompanyId(existingComp.id);
         } else {
-          const shouldCreateComp = window.confirm(
-            `Company "${typedComp}" is not in your Companies Registry yet.\n\nClick OK to save "${typedComp}" to your Companies Registry and continue submitting this enquiry.`
-          );
+          const shouldCreateComp = await requestConfirmation({
+            title: 'Register New Company?',
+            message: `Company "${typedComp}" is not in your Companies Registry yet.\n\nSave "${typedComp}" to your Companies Registry and continue submitting this enquiry?`,
+            confirmLabel: 'Register & Continue',
+            cancelLabel: 'Cancel',
+            variant: 'primary'
+          });
           if (!shouldCreateComp) {
             return;
           }
@@ -5337,21 +5403,25 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
             activeCompanyId = docRef.id;
             setCompanyId(docRef.id);
           } catch (compErr: any) {
-            alert('Failed to register company: ' + (compErr?.message || 'Unknown error'));
+            notifyFormMessage('Failed to register company: ' + (compErr?.message || 'Unknown error'), 'error');
             return;
           }
         }
       } else {
-        alert('Please search and select or enter a client company name first.');
+        notifyFormMessage('Please search and select or enter a client company name first.', 'error');
         return;
       }
     }
 
     if (activeCompanyId && !activeContactId && customContactInput.trim()) {
       const typedContact = customContactInput.trim();
-      const shouldCreateContact = window.confirm(
-        `Save new contact "${typedContact}" to this company's Contacts Registry as well?`
-      );
+      const shouldCreateContact = await requestConfirmation({
+        title: 'Save New Contact?',
+        message: `Save new contact "${typedContact}" to this company's Contacts Registry as well?`,
+        confirmLabel: 'Save Contact',
+        cancelLabel: 'Skip',
+        variant: 'primary'
+      });
       if (shouldCreateContact) {
         const createdCtId = await handleCreateContactInline(typedContact, activeCompanyId);
         if (createdCtId) {
@@ -5362,15 +5432,15 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
     const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
     if (!dateRegex.test(enquiryDate)) {
-      alert('Please enter the Received Date in YYYY-MM-DD format (e.g. 2026-06-19).');
+      notifyFormMessage('Please enter the Received Date in YYYY-MM-DD format (e.g. 2026-06-19).', 'error');
       return;
     }
     if (projectedOrderDate && !dateRegex.test(projectedOrderDate)) {
-      alert('Please enter the Estimated Order Date in YYYY-MM-DD format (e.g. 2026-06-19) or clear the field.');
+      notifyFormMessage('Please enter the Estimated Order Date in YYYY-MM-DD format (e.g. 2026-06-19) or clear the field.', 'error');
       return;
     }
     if (nextFollowupDate && !dateRegex.test(nextFollowupDate)) {
-      alert('Please enter the Next Follow-up Date in YYYY-MM-DD format (e.g. 2026-06-19) or clear the field.');
+      notifyFormMessage('Please enter the Next Follow-up Date in YYYY-MM-DD format (e.g. 2026-06-19) or clear the field.', 'error');
       return;
     }
 
@@ -5565,9 +5635,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       // If targetSn is OCCUPIED: do not shift silently. Confirm or require toggle.
       if (isTargetOccupied && !shiftExistingOnCollision) {
         const compLabel = occupiedRecord ? ((occupiedRecord as any).company_name || (occupiedRecord as any).client_company || 'existing enquiry') : 'an existing enquiry';
-        const confirmed = window.confirm(
-          `S/N #${targetSn} is already assigned to "${compLabel}".\n\nDo you want to shift S/N #${targetSn} and subsequent records down by +1? Click OK to shift existing records down, or Cancel to abort saving so you can choose a different S/N.`
-        );
+        const confirmed = await requestConfirmation({
+          title: `S/N #${targetSn} Already Assigned`,
+          message: `S/N #${targetSn} is already assigned to "${compLabel}".\n\nShift S/N #${targetSn} and subsequent records down by +1, or cancel to choose a different S/N?`,
+          confirmLabel: 'Shift Existing Records (+1)',
+          cancelLabel: 'Cancel Save',
+          variant: 'warning'
+        });
         if (!confirmed) {
           setIsSubmitting(false);
           return;
@@ -6033,11 +6107,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         }
       }
     } catch (err: any) {
-      if (triggerToast) {
-        triggerToast('Submit failed: ' + err.message, 'error');
-      } else {
-        alert('Submit failed: ' + err.message);
-      }
+      notifyFormMessage('Submit failed: ' + err.message, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -7564,11 +7634,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                         onClick={() => {
                           setShowContactMenu(false);
                           if (!companyId) {
-                            if (triggerToast) {
-                              triggerToast('Please search or select a Company first before adding a contact person.', 'info');
-                            } else {
-                              alert('Please search or select a Company first before adding a contact person.');
-                            }
+                            notifyFormMessage('Please search or select a Company first before adding a contact person.', 'info');
                             return;
                           }
                           setSubContactName(unregisteredEntities?.contactName || customContactInput.trim() || '');
@@ -11585,7 +11651,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                 type="button"
                 onClick={async () => {
                   if (!subCompanyName.trim() || !subCity.trim() || !subCountry.trim()) {
-                    alert('Please fill out Name, City, and Country fields.');
+                    notifyFormMessage('Please fill out Name, City, and Country fields.', 'error');
                     return;
                   }
                   
@@ -11645,7 +11711,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                       }
                     } catch (err: any) {
                       console.error('Failed to update company inline:', err);
-                      alert('Error updating company: ' + err.message);
+                      notifyFormMessage('Error updating company: ' + err.message, 'error');
                     }
                     return;
                   }
@@ -11653,7 +11719,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                   // Check duplicate displayName
                   const exists = companies.find(c => c.display_name.toLowerCase() === display_name.toLowerCase());
                   if (exists) {
-                    alert(`An account with the name "${display_name}" already exists.`);
+                    notifyFormMessage(`An account with the name "${display_name}" already exists.`, 'info');
                     setCompanyId(exists.id!);
                     setCompanySearch(exists.display_name);
                     setCountry(exists.country);
@@ -11760,7 +11826,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                     setNewCompanyModal(false);
                   } catch (err) {
                     console.error('Failed to create company inline:', err);
-                    alert('Error creating company. Please try again.');
+                    notifyFormMessage('Error creating company. Please try again.', 'error');
                   }
                 }}
                 className="w-1/2 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold transition shadow-sm"
@@ -11876,11 +11942,11 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                 type="button"
                 onClick={async () => {
                   if (!subContactName.trim()) {
-                    alert('Please enter a full name for the contact person.');
+                    notifyFormMessage('Please enter a full name for the contact person.', 'error');
                     return;
                   }
                   if (!companyId) {
-                    alert('No company is selected.');
+                    notifyFormMessage('No company is selected.', 'error');
                     return;
                   }
 
@@ -11907,7 +11973,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                       }
                     } catch (err: any) {
                       console.error('Failed to update contact inline:', err);
-                      alert('Error updating contact: ' + err.message);
+                      notifyFormMessage('Error updating contact: ' + err.message, 'error');
                     }
                     return;
                   }
@@ -11967,7 +12033,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                     setShowNewContactModal(false);
                   } catch (err) {
                     console.error('Failed to create contact inline:', err);
-                    alert('Error creating contact person.');
+                    notifyFormMessage('Error creating contact person.', 'error');
                   }
                 }}
                 className="w-1/2 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold transition shadow-sm"
@@ -12062,7 +12128,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                 onClick={async () => {
                   const cleaned = newCategoryName.trim();
                   if (!cleaned) {
-                    alert('Please enter a category name.');
+                    notifyFormMessage('Please enter a category name.', 'error');
                     return;
                   }
 
@@ -12070,7 +12136,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                   const lower = cleaned.toLowerCase();
                   const exists = activeCategories.some(c => c.toLowerCase() === lower);
                   if (exists) {
-                    alert(`The category "${cleaned}" already exists in the catalog.`);
+                    notifyFormMessage(`The category "${cleaned}" already exists in the catalog.`, 'info');
                     // If it exists, just update the initiating line item type to it
                     const found = activeCategories.find(c => c.toLowerCase() === lower) || cleaned;
                     if (initiatingLineItemIndex !== null) {
@@ -12134,7 +12200,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                     setInitiatingLineItemIndex(null);
                   } catch (err) {
                     console.error('Failed to create new product category:', err);
-                    alert('Error creating product category.');
+                    notifyFormMessage('Error creating product category.', 'error');
                   } finally {
                     setSubmittingCategory(false);
                   }
@@ -12994,6 +13060,17 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
             : 'You have unsaved changes in this enquiry form. Closing now will discard them.'
         }
         discardLabel={pendingDiscardAction === 'reset' ? 'Reset Form' : 'Discard'}
+      />
+
+      <ConfirmActionModal
+        isOpen={confirmModalState.isOpen}
+        title={confirmModalState.title}
+        message={confirmModalState.message}
+        confirmLabel={confirmModalState.confirmLabel || 'Confirm'}
+        cancelLabel={confirmModalState.cancelLabel || 'Cancel'}
+        variant={confirmModalState.variant || 'primary'}
+        onCancel={() => handleResolveConfirmation(false)}
+        onConfirm={() => handleResolveConfirmation(true)}
       />
 
     </div>

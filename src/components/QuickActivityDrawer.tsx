@@ -149,6 +149,7 @@ export interface QuickActivityDrawerProps {
   currentUserName?: string;
   user?: any;
   onSaveSuccess: () => void;
+  triggerToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   callStatuses?: { name: string }[];
   callOutcomes?: { name: string, sentiment?: string }[];
   callPurposes?: { name: string }[];
@@ -408,7 +409,8 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
   onOpen360,
   onInspectCompany,
   onOpenCompanyModal,
-  initialIsInternalOps
+  initialIsInternalOps,
+  triggerToast
 }) => {
   const { openEditCompany, openEditContact } = useEntityEdit();
   const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -2071,7 +2073,9 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
         onClose();
       } catch (err: any) {
         console.error('Failed to save internal ops task:', err);
-        setValidationError(err?.message || 'Failed to save internal operations task.');
+        const errMsg = err?.message || 'Failed to save internal operations task.';
+        setValidationError(errMsg);
+        triggerToast?.(errMsg, 'error');
       } finally {
         setIsSubmitting(false);
       }
@@ -3265,8 +3269,13 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
       onSaveSuccess();
       handleReset();
       onClose();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error logging activity:', error);
+      const errMsg = error?.message
+        ? `Failed to save activity: ${error.message}`
+        : 'Failed to save activity. Please try again.';
+      setValidationError(errMsg);
+      triggerToast?.(errMsg, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -3534,7 +3543,10 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
 
             {/* Validation Error Alert */}
             {validationError && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2.5 text-xs text-rose-700">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2.5 text-xs text-rose-700"
+              >
                 <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
                 <span>{validationError}</span>
               </div>

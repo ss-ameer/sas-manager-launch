@@ -2768,7 +2768,11 @@ export default function App() {
       {/* Global Toast Notification Viewport (Portal-Mounted above all drawers, modals & lightboxes) */}
       {typeof document !== 'undefined' &&
         createPortal(
-          <div className={`fixed bottom-6 right-6 ${Z_TOAST} pointer-events-none max-w-sm w-[calc(100vw-3rem)] font-sans print:hidden`}>
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed bottom-6 right-6 ${Z_TOAST} pointer-events-none max-w-sm w-[calc(100vw-3rem)] font-sans print:hidden`}
+          >
             <AnimatePresence>
               {toast && (
                 <motion.div
@@ -2954,6 +2958,7 @@ export default function App() {
               setIsCompany360ElevatedAboveActivity(false);
               triggerToast('Activity logged successfully!', 'success');
             }}
+            triggerToast={triggerToast}
           />
         </Suspense>
       )}
@@ -2961,7 +2966,7 @@ export default function App() {
       {/* Fresh Account Onboarding Wizard */}
       {user && (
         <FreshAccountOnboardingModal
-          isOpen={userWorkspaces.length === 0}
+          isOpen={workspacesHydrated && !authLoading && userWorkspaces.length === 0}
           currentUser={user}
           onWorkspaceCreated={(newWs) => {
             setWorkspaces((prev) => [newWs, ...prev.filter((w) => w.id !== newWs.id)]);

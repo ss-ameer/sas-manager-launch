@@ -9,6 +9,7 @@ import {
   ESCAPE_PRIORITY_BLOCKING_DIALOG
 } from '../../utils/escapeStack';
 import { DiscardChangesModal } from '../common/DiscardChangesModal';
+import { ConfirmActionModal } from '../common/ConfirmActionModal';
 import { resolveLineItemSectionLabel } from '../../utils/quotationEngine';
 import {
   resolveStudioHydrationTargetKey,
@@ -2580,6 +2581,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   const currentStudioSnapshotRef = useRef<string>('');
   const needsStudioBaselineCaptureRef = useRef<boolean>(true);
   const [showStudioDiscardConfirm, setShowStudioDiscardConfirm] = useState<boolean>(false);
+  const [showDeletePresetConfirm, setShowDeletePresetConfirm] = useState<boolean>(false);
 
   const markStudioCleanOnHydration = useCallback(() => {
     if (
@@ -11494,7 +11496,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                                 disabled={isSavingPreset}
                                 onClick={() => {
                                   setIsPresetMenuOpen(false);
-                                  handleDeletePreset();
+                                  setShowDeletePresetConfirm(true);
                                 }}
                                 className="w-full px-2.5 py-1.5 rounded-lg text-left text-[11px] font-semibold text-rose-700 hover:bg-rose-50 flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
                               >
@@ -32783,6 +32785,22 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         }}
         title="Discard unsaved document changes?"
         message="You have unsaved edits in Document Studio. Closing now will discard them."
+      />
+      <ConfirmActionModal
+        isOpen={showDeletePresetConfirm && Boolean(selectedPreset)}
+        title="Delete Saved Preset?"
+        message={`Are you sure you want to permanently delete the preset "${selectedPreset?.presetName || selectedPreset?.preset_name || 'Selected Preset'}"?\n\nThis action cannot be undone.`}
+        confirmLabel="Delete Preset"
+        cancelLabel="Cancel"
+        variant="danger"
+        busy={isSavingPreset}
+        onCancel={() => {
+          if (!isSavingPreset) setShowDeletePresetConfirm(false);
+        }}
+        onConfirm={async () => {
+          setShowDeletePresetConfirm(false);
+          await handleDeletePreset();
+        }}
       />
     </div>
   );

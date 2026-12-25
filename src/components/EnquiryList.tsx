@@ -31,7 +31,8 @@ import {
   Activity,
   Phone,
   MessageCircle,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Loader2
 } from 'lucide-react';
 import { db, safeSetDoc, safeDeleteDoc, safeUpdateDoc } from '../firebase';
 import { EnquiryRepository } from '../services/repositories/EnquiryRepository';
@@ -56,6 +57,11 @@ import { InitiateActivityOptions, useActivityLauncher } from '../context/Activit
 const Company360Modal = lazyWithRetry(() => import('./Company360Modal'));
 import { QuickClaimModal } from './QuickClaimModal';
 import { syncSequenceHighWaterMark } from '../services/enquirySequences';
+import { useEscapeLayer } from '../hooks/useEscapeLayer';
+import {
+  ESCAPE_PRIORITY_NESTED_MODAL,
+  ESCAPE_PRIORITY_BLOCKING_DIALOG
+} from '../utils/escapeStack';
 
 /**
  * Canonical predicate matching Dashboard's exclusion of Gap / Reserved sequence placeholders.
@@ -1164,10 +1170,43 @@ export default function EnquiryList({
 
   // Excel/CSV Advanced Column-Mapping Preview Importer state
   const [showImport, setShowImport] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
   const [importText, setImportText] = useState('');
   const [importStep, setImportStep] = useState<'input' | 'preview'>('input');
   const [parsedRows, setParsedRows] = useState<string[][]>([]);
   const [hasHeader, setHasHeader] = useState<boolean>(true);
+
+  useEscapeLayer(
+    showImport,
+    () => {
+      if (isImporting) return false;
+      setShowImport(false);
+      setImportStep('input');
+      setImportText('');
+      return true;
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  useEscapeLayer(
+    showReserveGapModal,
+    () => {
+      setShowReserveGapModal(false);
+      setReserveGapSn('');
+      setReserveGapMemo('');
+      return true;
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  useEscapeLayer(
+    confirmDialog.isOpen,
+    () => {
+      setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+      return true;
+    },
+    ESCAPE_PRIORITY_BLOCKING_DIALOG
+  );
   const [columnMappings, setColumnMappings] = useState<{
     sn: number;
     quote_ref: number;
@@ -1864,7 +1903,7 @@ export default function EnquiryList({
   // Export Enquiries (Audited Section with Scope Selection, RFC 4180 Sanitization & Feedback)
   const handleExportCSV = () => {
     if (!canExportData(user, activeWorkspace)) {
-      alert('Access Denied: Only Admins can export workspace data.');
+      triggerToast?.('Access Denied: Only Admins can export workspace data.', 'error');
       return;
     }
     setShowExportModal(true);
@@ -1912,6 +1951,7 @@ export default function EnquiryList({
 
   // Advanced Excel/CSV Confirmed Multi-Record Importer
   const handleBulkImport = async () => {
+    if (isImporting) return;
     const startIndex = hasHeader ? 1 : 0;
     if (parsedRows.length <= startIndex) {
       if (triggerToast) {
@@ -1920,6 +1960,7 @@ export default function EnquiryList({
       return;
     }
 
+    setIsImporting(true);
     try {
       const rowsToProcess = parsedRows.slice(startIndex);
       const activeWorkspaceId = activeWorkspace?.id ?? 'default';
@@ -2034,6 +2075,8 @@ export default function EnquiryList({
       if (triggerToast) {
         triggerToast('Import failed: ' + (err?.message || 'Unknown error'), 'error');
       }
+    } finally {
+      setIsImporting(false);
     }
   };
 
@@ -2390,7 +2433,7 @@ export default function EnquiryList({
   const handleDeleteRow = React.useCallback((e: Enquiry) => {
     const targetId = e.id || (e as any)._id;
     if (!targetId) {
-      alert('Error: Enquiry ID is missing. Cannot delete.');
+      triggerToast?.('Error: Enquiry ID is missing. Cannot delete.', 'error');
       return;
     }
 
@@ -2400,11 +2443,7 @@ export default function EnquiryList({
       const isCancelled = linkedProj ? linkedProj.status === 'Cancelled' : false;
       if (!isCancelled) {
         const errorMsg = `Cannot delete Proposal #${e.sn}: An active project is linked. Please cancel the project first.`;
-        if (triggerToast) {
-          triggerToast(errorMsg, 'error');
-        } else {
-          alert(errorMsg);
-        }
+        triggerToast?.(errorMsg, 'error');
         return;
       }
     }
@@ -3300,15 +3339,24 @@ export default function EnquiryList({
 
       {/* MODAL: EXCEL IMPORT CONSOLE (PREVIEW AND MAPPING SUPPORT) */}
       {showImport && (
-        <div id="import-form-modal" className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div
+          id="import-form-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Advanced Excel Columns Importer"
+          className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+        >
           <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl p-8 shadow-2xl relative space-y-6 animate-in fade-in zoom-in-95 duration-150 max-h-[90vh] overflow-y-auto">
             <button
+              type="button"
+              disabled={isImporting}
               onClick={() => {
+                if (isImporting) return;
                 setShowImport(false);
                 setImportStep('input');
                 setImportText('');
               }}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-800 transition"
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
             >
               <X className="w-5 h-5" />
             </button>
@@ -3530,17 +3578,30 @@ export default function EnquiryList({
 
                 <div className="flex space-x-3 pt-2">
                   <button
+                    type="button"
+                    disabled={isImporting}
                     onClick={() => setImportStep('input')}
-                    className="w-1/3 py-2.5 border border-slate-200 hover:bg-slate-50 text-slate-600 font-medium rounded-xl text-xs transition"
+                    className="w-1/3 py-2.5 border border-slate-200 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-600 font-medium rounded-xl text-xs transition"
                   >
                     Back to text
                   </button>
                   <button
+                    type="button"
+                    disabled={isImporting}
                     onClick={handleBulkImport}
-                    className="w-2/3 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center justify-center space-x-1.5"
+                    className="w-2/3 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs transition shadow-md flex items-center justify-center space-x-1.5 cursor-pointer"
                   >
-                    <Check className="w-4 h-4" />
-                    <span>Confirm & Import {parsedRows.length - (hasHeader ? 1 : 0)} Records</span>
+                    {isImporting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Importing {parsedRows.length - (hasHeader ? 1 : 0)} Records...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>Confirm & Import {parsedRows.length - (hasHeader ? 1 : 0)} Records</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </>
@@ -3613,7 +3674,12 @@ export default function EnquiryList({
 
       {/* Custom Confirmation Dialog Overlay */}
       {confirmDialog.isOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmDialog.title || 'Confirm Action'}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150"
+        >
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 overflow-hidden animate-in zoom-in-95 duration-150">
             <h3 className="text-lg font-bold text-slate-900 dark:text-white font-sans mb-2">{confirmDialog.title}</h3>
             <p className="text-sm text-slate-500 dark:text-slate-400 font-sans mb-6">{confirmDialog.message}</p>
@@ -3711,7 +3777,12 @@ export default function EnquiryList({
 
       {/* Reserve Gap Modal */}
       {showReserveGapModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reserve Sequence Gap"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150"
+        >
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 overflow-hidden animate-in zoom-in-95 duration-150 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center space-x-2.5">

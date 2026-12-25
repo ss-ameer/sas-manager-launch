@@ -47,6 +47,12 @@ import {
 } from '../services/SuperAdminEngine';
 import { collection, getDocs, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { useEscapeLayer } from '../hooks/useEscapeLayer';
+import {
+  ESCAPE_PRIORITY_NESTED_MODAL,
+  ESCAPE_PRIORITY_BLOCKING_DIALOG
+} from '../utils/escapeStack';
+import { ConfirmActionModal } from './common/ConfirmActionModal';
 
 interface SuperAdminConsoleModalProps {
   isOpen: boolean;
@@ -110,6 +116,14 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
   // User Action Modals
   const [showDeleteUserModal, setShowDeleteUserModal] = useState(false);
   const [deleteUserTarget, setDeleteUserTarget] = useState<{ id: string; email?: string; full_name?: string } | null>(null);
+
+  // Non-blocking destructive confirmation modal state
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   // Per-tab loaded cache so switching tabs or raw collections never re-runs all 18+ collection scans
   const loadedTabsRef = useRef<Set<string>>(new Set());
@@ -419,19 +433,26 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
     }
   };
 
-  // Handle Hard Delete Single
-  const handleDeleteSingle = async (col: string, id: string) => {
-    if (!window.confirm(`Are you sure you want to permanently delete document ${id} from ${col}?`)) return;
-    setLoading(true);
-    try {
-      await deleteDoc(doc(db, col, id));
-      setStatusMsg({ text: `Permanently deleted ${id} from ${col}`, type: 'success' });
-      await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
-    } catch (err: any) {
-      setStatusMsg({ text: `Delete failed: ${err.message}`, type: 'error' });
-    } finally {
-      setLoading(false);
-    }
+  // Handle Hard Delete Single (opens non-blocking confirmation modal)
+  const handleDeleteSingle = (col: string, id: string) => {
+    if (loading) return;
+    setPendingConfirm({
+      title: 'Permanently Delete Document',
+      message: `Are you sure you want to permanently delete document "${id}" from "${col}"?\n\nThis action cannot be undone.`,
+      confirmLabel: 'Delete Permanently',
+      onConfirm: async () => {
+        setLoading(true);
+        try {
+          await deleteDoc(doc(db, col, id));
+          setStatusMsg({ text: `Permanently deleted ${id} from ${col}`, type: 'success' });
+          await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
+        } catch (err: any) {
+          setStatusMsg({ text: `Delete failed: ${err.message}`, type: 'error' });
+        } finally {
+          setLoading(false);
+        }
+      }
+    });
   };
 
   // Selection toggle helpers
@@ -478,10 +499,80 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
     });
   }, [globalUsers, userSearchQuery]);
 
+  const hasOpenSubModal = Boolean(
+    showRenameWsModal ||
+      showChangeOwnerModal ||
+      showCascadeWipeWsModal ||
+      showDeleteUserModal ||
+      showExportModal ||
+      showReassignModal ||
+      showPurgeConfirm
+  );
+
+  // Register outer Super Admin Console on Escape stack
+  useEscapeLayer(
+    isOpen,
+    () => {
+      if (loading) return false;
+      onClose();
+      return true;
+    },
+    ESCAPE_PRIORITY_NESTED_MODAL
+  );
+
+  // Register nested sub-modals at blocking-dialog priority so Escape closes topmost sub-modal first
+  useEscapeLayer(
+    isOpen && hasOpenSubModal,
+    () => {
+      if (loading) return false;
+      if (showPurgeConfirm) {
+        setShowPurgeConfirm(false);
+        return true;
+      }
+      if (showReassignModal) {
+        setShowReassignModal(false);
+        return true;
+      }
+      if (showExportModal) {
+        setShowExportModal(false);
+        return true;
+      }
+      if (showDeleteUserModal) {
+        setShowDeleteUserModal(false);
+        return true;
+      }
+      if (showCascadeWipeWsModal) {
+        setShowCascadeWipeWsModal(false);
+        return true;
+      }
+      if (showChangeOwnerModal) {
+        setShowChangeOwnerModal(false);
+        return true;
+      }
+      if (showRenameWsModal) {
+        setShowRenameWsModal(false);
+        return true;
+      }
+      return false;
+    },
+    ESCAPE_PRIORITY_BLOCKING_DIALOG
+  );
+
+  const currentTabCacheKey =
+    activeTab === 'raw_browser' ? `raw_browser:${selectedRawCollection}` : activeTab;
+  const isWorkspacesLoading = loading && !loadedTabs.workspaces && godModeWorkspaces.length === 0;
+  const isUsersLoading = loading && !loadedTabs.users;
+  const isRecordListLoading = loading && !loadedTabs[currentTabCacheKey];
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-2 md:p-6 text-slate-100 font-sans animate-fade-in">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Super Admin Console"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-2 md:p-6 text-slate-100 font-sans animate-fade-in"
+    >
       <div className="flex flex-col w-full h-full max-w-[1600px] bg-slate-900 border border-purple-500/30 rounded-2xl shadow-2xl overflow-hidden">
         {/* Banner Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 bg-gradient-to-r from-amber-950/80 via-slate-900 to-purple-950/80 border-b border-purple-500/30">
@@ -668,7 +759,36 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
           {/* TAB 1: WORKSPACES VIEW */}
           {activeTab === 'workspaces' && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {godModeWorkspaces.map((ws) => (
+              {isWorkspacesLoading ? (
+                Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={`ws-skel-${idx}`}
+                    className="p-5 bg-slate-950/70 border border-slate-800 rounded-2xl space-y-4 animate-pulse"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-2 flex-1">
+                        <div className="h-4 bg-slate-800 rounded-md w-2/3" />
+                        <div className="h-3 bg-slate-800/80 rounded-md w-1/2" />
+                      </div>
+                      <div className="h-5 w-14 bg-slate-800 rounded-lg" />
+                    </div>
+                    <div className="space-y-2 bg-slate-900/50 p-3 rounded-xl border border-slate-800/60">
+                      <div className="h-3 bg-slate-800 rounded w-3/4" />
+                      <div className="h-3 bg-slate-800/70 rounded w-5/6" />
+                      <div className="h-3 bg-slate-800/70 rounded w-1/3" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-800/80">
+                      <div className="h-8 bg-slate-800 rounded-xl" />
+                      <div className="h-8 bg-slate-800 rounded-xl" />
+                    </div>
+                  </div>
+                ))
+              ) : godModeWorkspaces.length === 0 ? (
+                <div className="col-span-full p-12 text-center bg-slate-950/40 border border-slate-800 rounded-2xl text-slate-500 text-xs">
+                  No workspaces found.
+                </div>
+              ) : (
+                godModeWorkspaces.map((ws) => (
                 <div
                   key={ws.id}
                   className="p-5 bg-slate-950/70 border border-slate-800 hover:border-emerald-500/40 rounded-2xl transition space-y-4 flex flex-col justify-between"
@@ -757,7 +877,8 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                     </div>
                   </div>
                 </div>
-              ))}
+              ))
+              )}
             </div>
           )}
 
@@ -795,10 +916,41 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
-                      {filteredUsers.length === 0 ? (
+                      {isUsersLoading ? (
+                        Array.from({ length: 5 }).map((_, idx) => (
+                          <tr key={`user-skel-${idx}`} className="animate-pulse">
+                            <td className="px-4 py-3.5">
+                              <div className="flex items-center space-x-2.5">
+                                <div className="w-8 h-8 bg-slate-800 rounded-xl shrink-0" />
+                                <div className="space-y-1.5 flex-1">
+                                  <div className="h-3.5 bg-slate-800 rounded w-32" />
+                                  <div className="h-2.5 bg-slate-800/70 rounded w-24" />
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <div className="h-3 bg-slate-800 rounded w-40" />
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <div className="h-3 bg-slate-800 rounded w-24" />
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <div className="h-5 bg-slate-800 rounded-full w-24" />
+                            </td>
+                            <td className="px-4 py-3.5 text-right">
+                              <div className="inline-flex space-x-2">
+                                <div className="h-7 bg-slate-800 rounded-xl w-24" />
+                                <div className="h-7 bg-slate-800 rounded-xl w-20" />
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      ) : filteredUsers.length === 0 ? (
                         <tr>
                           <td colSpan={5} className="p-8 text-center text-slate-500">
-                            No user records found matching search.
+                            {userSearchQuery.trim()
+                              ? 'No user records found matching search.'
+                              : 'No user records found in Global Users.'}
                           </td>
                         </tr>
                       ) : (
@@ -953,8 +1105,10 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                     </button>
 
                     <button
-                      onClick={async () => {
-                        if (!window.confirm(`Hard delete ${selectedDocKeys.size} selected document(s)?`)) return;
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        if (loading) return;
                         const targetList: Array<{ _collection: string; id: string }> = [];
                         getFilteredDocsForCurrentTab.forEach((d) => {
                           const key = `${d._collection || selectedRawCollection}_${d.id}`;
@@ -962,11 +1116,33 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                             targetList.push({ _collection: d._collection || selectedRawCollection, id: d.id });
                           }
                         });
-                        await bulkDeleteDocs(targetList);
-                        setSelectedDocKeys(new Set());
-                        await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
+                        if (targetList.length === 0) return;
+                        setPendingConfirm({
+                          title: 'Hard Delete Selected Documents',
+                          message: `Permanently delete ${targetList.length} selected document(s)?\n\nThis action cannot be undone.`,
+                          confirmLabel: `Delete ${targetList.length} Document${targetList.length === 1 ? '' : 's'}`,
+                          onConfirm: async () => {
+                            setLoading(true);
+                            try {
+                              await bulkDeleteDocs(targetList);
+                              setSelectedDocKeys(new Set());
+                              setStatusMsg({
+                                text: `Permanently deleted ${targetList.length} selected document(s).`,
+                                type: 'success'
+                              });
+                              await invalidateAndRefreshTabs(['staging', 'orphaned', 'raw_browser']);
+                            } catch (err: any) {
+                              setStatusMsg({
+                                text: `Bulk delete failed: ${err?.message || 'Unknown error'}`,
+                                type: 'error'
+                              });
+                            } finally {
+                              setLoading(false);
+                            }
+                          }
+                        });
                       }}
-                      className="flex items-center space-x-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-lg transition"
+                      className="flex items-center space-x-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs rounded-lg transition cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Bulk Delete</span>
@@ -977,9 +1153,41 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
               {/* Record Cards Grid / Table */}
               <div className="space-y-2">
-                {getFilteredDocsForCurrentTab.length === 0 ? (
+                {isRecordListLoading ? (
+                  Array.from({ length: 5 }).map((_, idx) => (
+                    <div
+                      key={`doc-skel-${idx}`}
+                      className="p-4 bg-slate-950/70 border border-slate-800/80 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4 animate-pulse"
+                    >
+                      <div className="flex items-start space-x-3 flex-1">
+                        <div className="w-4 h-4 mt-0.5 bg-slate-800 rounded shrink-0" />
+                        <div className="space-y-2 flex-1">
+                          <div className="flex items-center space-x-2">
+                            <div className="h-4 w-20 bg-slate-800 rounded" />
+                            <div className="h-4 w-36 bg-slate-800 rounded" />
+                            <div className="h-4 w-24 bg-slate-800/70 rounded" />
+                          </div>
+                          <div className="h-3 w-3/4 bg-slate-800/70 rounded" />
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <div className="h-7 w-20 bg-slate-800 rounded-lg" />
+                        <div className="h-7 w-20 bg-slate-800 rounded-lg" />
+                        <div className="h-7 w-9 bg-slate-800 rounded-lg" />
+                      </div>
+                    </div>
+                  ))
+                ) : getFilteredDocsForCurrentTab.length === 0 ? (
                   <div className="p-12 text-center bg-slate-950/40 border border-slate-800 rounded-2xl text-slate-500 text-xs">
-                    No matching documents found in collection '{selectedRawCollection}'.
+                    {activeTab === 'staging'
+                      ? searchQuery.trim() || collectionFilter !== 'all'
+                        ? 'No matching documents found in Staging Buffer.'
+                        : 'No unassigned documents found in Staging Buffer.'
+                      : activeTab === 'orphaned'
+                        ? searchQuery.trim() || collectionFilter !== 'all'
+                          ? 'No matching orphaned records found.'
+                          : 'No orphaned records found across collections.'
+                        : `No matching documents found in collection '${selectedRawCollection}'.`}
                   </div>
                 ) : (
                   getFilteredDocsForCurrentTab.map((docItem) => {
@@ -1055,8 +1263,10 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                           </button>
 
                           <button
+                            type="button"
+                            disabled={loading}
                             onClick={() => handleDuplicate(colName, docItem.id)}
-                            className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg transition flex items-center space-x-1"
+                            className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-slate-300 text-xs rounded-lg transition flex items-center space-x-1 cursor-pointer"
                             title="Duplicate Record"
                           >
                             <Copy className="w-3.5 h-3.5" />
@@ -1064,8 +1274,10 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
                           </button>
 
                           <button
+                            type="button"
+                            disabled={loading}
                             onClick={() => handleDeleteSingle(colName, docItem.id)}
-                            className="px-2.5 py-1.5 bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-xs rounded-lg transition flex items-center space-x-1"
+                            className="px-2.5 py-1.5 bg-rose-950/60 hover:bg-rose-900 disabled:opacity-50 disabled:cursor-not-allowed text-rose-300 text-xs rounded-lg transition flex items-center space-x-1 cursor-pointer"
                             title="Hard Delete Record"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1083,7 +1295,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 1: RENAME WORKSPACE MODAL */}
       {showRenameWsModal && renameWsTarget && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Rename Workspace" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-emerald-500/40 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-emerald-300 flex items-center space-x-2">
@@ -1134,7 +1346,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 2: CHANGE WORKSPACE OWNER MODAL */}
       {showChangeOwnerModal && changeOwnerTarget && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Re-assign Workspace Owner" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-purple-500/40 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-purple-300 flex items-center space-x-2">
@@ -1189,7 +1401,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 3: CASCADE WIPE WORKSPACE MODAL */}
       {showCascadeWipeWsModal && cascadeWipeTarget && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Hard Delete and Cascade Wipe Workspace" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-rose-500/60 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center space-x-3 text-rose-400 border-b border-slate-800 pb-3">
               <AlertTriangle className="w-6 h-6 text-rose-500" />
@@ -1234,7 +1446,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 4: DELETE USER & SCRUB MODAL */}
       {showDeleteUserModal && deleteUserTarget && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Delete User Profile and Scrub Records" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-rose-500/60 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center space-x-3 text-rose-400 border-b border-slate-800 pb-3">
               <UserX className="w-6 h-6 text-rose-500" />
@@ -1269,7 +1481,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 5: TARGETED EXPORT MODAL */}
       {showExportModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Targeted Export JSON" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-purple-500/40 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-amber-300 flex items-center space-x-2">
@@ -1356,7 +1568,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 6: REASSIGN / MOVE WORKSPACE MODAL */}
       {showReassignModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Reassign or Move Workspace" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-purple-500/40 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-purple-300 flex items-center space-x-2">
@@ -1443,7 +1655,7 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
       {/* MODAL 7: PURGE ORPHANED CONFIRMATION MODAL */}
       {showPurgeConfirm && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" aria-label="Purge All Orphaned Data" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md bg-slate-900 border border-rose-500/40 rounded-2xl p-6 space-y-4 text-slate-100">
             <div className="flex items-center space-x-3 text-rose-400 border-b border-slate-800 pb-3">
               <AlertTriangle className="w-6 h-6" />
@@ -1471,6 +1683,27 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
           </div>
         </div>
       )}
+
+      {/* Non-blocking Confirmation Dialog for Single & Bulk Hard Deletes */}
+      <ConfirmActionModal
+        isOpen={pendingConfirm !== null}
+        title={pendingConfirm?.title || 'Confirm Action'}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        cancelLabel="Cancel"
+        variant="danger"
+        theme="dark"
+        busy={loading}
+        onCancel={() => {
+          if (!loading) setPendingConfirm(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingConfirm) return;
+          const action = pendingConfirm.onConfirm;
+          setPendingConfirm(null);
+          await action();
+        }}
+      />
     </div>
   );
 };
