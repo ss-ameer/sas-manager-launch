@@ -2253,41 +2253,43 @@ export default function App() {
               <span className="hidden sm:inline font-sans">{user?.full_name || user?.username || user?.email || 'User'}</span>
             </button>
 
-            {/* 1-Click Live Sync Quota Guard Badge */}
-            <button
-              type="button"
-              onClick={() => {
-                setRealtimeSyncEnabled((prev) => {
-                  const next = !prev;
-                  try {
-                    localStorage.setItem('omni_realtime_sync', next ? 'true' : 'false');
-                    sessionStorage.setItem('omni_iframe_explicit_live_sync', next ? 'true' : 'false');
-                  } catch (_) {}
-                  if (next) {
-                    setIsIdlePaused(false);
-                    triggerToast('Real-time sync enabled', 'success');
-                  } else {
-                    triggerToast('Real-time sync paused (quota protected)', 'info');
-                  }
-                  return next;
-                });
-              }}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border shadow-2xs cursor-pointer ${
-                realtimeSyncEnabled
-                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
-                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
-              }`}
-              title={
-                realtimeSyncEnabled
-                  ? 'Click to Pause Live Firestore Listeners (Saves Quota while testing in Preview)'
-                  : 'Click to Resume Live Firestore Listeners'
-              }
-            >
-              <span className={`w-2 h-2 rounded-full shrink-0 ${realtimeSyncEnabled ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
-              <span className="hidden sm:inline font-mono text-[11px]">
-                {realtimeSyncEnabled ? 'Live Sync: ON' : 'Live Sync: Paused'}
-              </span>
-            </button>
+            {/* 1-Click Live Sync Quota Guard Badge (Super Admins & Embedded Preview only) */}
+            {(isSuperAdmin(user) || (typeof window !== 'undefined' && window.self !== window.top)) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRealtimeSyncEnabled((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem('omni_realtime_sync', next ? 'true' : 'false');
+                      sessionStorage.setItem('omni_iframe_explicit_live_sync', next ? 'true' : 'false');
+                    } catch (_) {}
+                    if (next) {
+                      setIsIdlePaused(false);
+                      triggerToast('Real-time sync enabled', 'success');
+                    } else {
+                      triggerToast('Real-time sync paused (quota protected)', 'info');
+                    }
+                    return next;
+                  });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border shadow-2xs cursor-pointer ${
+                  realtimeSyncEnabled
+                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                }`}
+                title={
+                  realtimeSyncEnabled
+                    ? 'Click to Pause Live Firestore Listeners (Saves Quota while testing in Preview)'
+                    : 'Click to Resume Live Firestore Listeners'
+                }
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${realtimeSyncEnabled ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+                <span className="hidden sm:inline font-mono text-[11px]">
+                  {realtimeSyncEnabled ? 'Live Sync: ON' : 'Live Sync: Paused'}
+                </span>
+              </button>
+            )}
 
             <Suspense fallback={null}>
               <CloudSyncHub
@@ -2354,6 +2356,13 @@ export default function App() {
               contacts={workspaceContacts || contacts}
               salespersons={workspaceSalespersons}
               callLogs={workspaceCallLogs}
+              setCallLogs={setCallLogs}
+              setCompanies={setCompanies}
+              setContacts={setContacts}
+              callStatuses={callStatuses}
+              callOutcomes={callOutcomes}
+              callPurposes={callPurposes}
+              triggerToast={triggerToast}
               onSelectEnquiry={setSelectedEnquiryId}
               user={user}
               activeWorkspace={activeWorkspace}

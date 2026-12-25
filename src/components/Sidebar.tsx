@@ -4,6 +4,7 @@ import { auth } from '../firebase';
 import { signOut } from 'firebase/auth';
 import { BRAND_CONFIG } from '../config';
 import { Z_SIDEBAR } from '../constants/zIndex';
+import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { getEffectiveWorkspaceRole, isSuperAdmin, isUserInWorkspace, getUserProfileBadge } from '../utils/permissions';
 import {
   LayoutDashboard,
@@ -52,6 +53,14 @@ export default function Sidebar({
   const profileBadge = getUserProfileBadge(user, activeWorkspace);
   const isSuper = profileBadge.isSuperAdmin;
   const isAdmin = isSuper || profileBadge.role === 'admin';
+
+  useEscapeLayer(
+    Boolean(isOpen && onClose),
+    () => {
+      onClose?.();
+    },
+    50
+  );
 
   // Scoped strictly to assigned workspaces to keep switcher minimal and uncluttered
   const assignedWorkspaces = useMemo(() => {
@@ -306,6 +315,9 @@ export default function Sidebar({
         >
           <aside
             id="mobile-sidebar-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation menu"
             className="w-72 max-w-[85vw] bg-white dark:bg-slate-900 h-full flex flex-col shadow-2xl animate-in slide-in-from-left duration-200"
             onClick={(e) => e.stopPropagation()}
           >

@@ -1037,18 +1037,73 @@ export default function EnquiryList({
       document.removeEventListener('keydown', handleEsc);
     };
   }, [showToolsMenu]);
+  const workspaceFilterStorageKey = `omni_enquiry_list_filters_${activeWorkspace?.id || activeWorkspace?.workspace_id || 'ws_default'}`;
+
+  const initialPersistedFiltersRef = React.useRef<{
+    search?: string;
+    statusFilter?: string;
+    salesPersonFilter?: string;
+    urgencyFilter?: 'All' | 'Overdue';
+    sourceFilter?: string;
+    quoteLifecycleFilter?: QuoteLifecycleFilter;
+    sortField?: 'sn' | 'enquiry_date' | 'value_aed';
+    sortAsc?: boolean;
+    itemsPerPage?: number | 'All';
+    currentPage?: number;
+  } | null>(null);
+
+  if (initialPersistedFiltersRef.current === null) {
+    let parsed: Record<string, any> = {};
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        const raw = window.sessionStorage.getItem(workspaceFilterStorageKey);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj === 'object') parsed = obj;
+        }
+      }
+    } catch {
+      parsed = {};
+    }
+    initialPersistedFiltersRef.current = {
+      search: typeof parsed.search === 'string' ? parsed.search : '',
+      statusFilter: typeof parsed.statusFilter === 'string' && parsed.statusFilter ? parsed.statusFilter : 'All',
+      salesPersonFilter: typeof parsed.salesPersonFilter === 'string' && parsed.salesPersonFilter ? parsed.salesPersonFilter : 'All',
+      urgencyFilter: parsed.urgencyFilter === 'Overdue' ? 'Overdue' : 'All',
+      sourceFilter: typeof parsed.sourceFilter === 'string' && parsed.sourceFilter ? parsed.sourceFilter : 'All',
+      quoteLifecycleFilter: (['all', 'pending', 'won', 'lost', 'unquoted'] as const).includes(parsed.quoteLifecycleFilter)
+        ? parsed.quoteLifecycleFilter
+        : 'all',
+      sortField: (['sn', 'enquiry_date', 'value_aed'] as const).includes(parsed.sortField)
+        ? parsed.sortField
+        : 'sn',
+      sortAsc: typeof parsed.sortAsc === 'boolean' ? parsed.sortAsc : false,
+      itemsPerPage:
+        parsed.itemsPerPage === 'All' ||
+        (typeof parsed.itemsPerPage === 'number' && Number.isFinite(parsed.itemsPerPage) && parsed.itemsPerPage > 0)
+          ? parsed.itemsPerPage
+          : 25,
+      currentPage:
+        typeof parsed.currentPage === 'number' && Number.isInteger(parsed.currentPage) && parsed.currentPage >= 1
+          ? parsed.currentPage
+          : 1
+    };
+  }
+
+  const initialPersistedFilters = initialPersistedFiltersRef.current;
+
   const [reserveGapSn, setReserveGapSn] = useState('');
   const [reserveGapMemo, setReserveGapMemo] = useState('');
   const [reserveGapDate, setReserveGapDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [isSubmittingGap, setIsSubmittingGap] = useState(false);
   const [isReservingGap, setIsReservingGap] = useState<number | null>(null);
-  const [searchInput, setSearchInput] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('All');
-  const [salesPersonFilter, setSalesPersonFilter] = useState<string>('All');
-  const [urgencyFilter, setUrgencyFilter] = useState<'All' | 'Overdue'>('All');
-  const [sourceFilter, setSourceFilter] = useState<string>('All');
-  const [quoteLifecycleFilter, setQuoteLifecycleFilter] = useState<QuoteLifecycleFilter>('all');
+  const [searchInput, setSearchInput] = useState(() => initialPersistedFilters.search || '');
+  const [searchQuery, setSearchQuery] = useState(() => initialPersistedFilters.search || '');
+  const [statusFilter, setStatusFilter] = useState<string>(() => initialPersistedFilters.statusFilter || 'All');
+  const [salesPersonFilter, setSalesPersonFilter] = useState<string>(() => initialPersistedFilters.salesPersonFilter || 'All');
+  const [urgencyFilter, setUrgencyFilter] = useState<'All' | 'Overdue'>(() => initialPersistedFilters.urgencyFilter || 'All');
+  const [sourceFilter, setSourceFilter] = useState<string>(() => initialPersistedFilters.sourceFilter || 'All');
+  const [quoteLifecycleFilter, setQuoteLifecycleFilter] = useState<QuoteLifecycleFilter>(() => initialPersistedFilters.quoteLifecycleFilter || 'all');
   const [quotations, setQuotations] = useState<Quotation[]>([]);
 
   // Subscribe to workspace quotations for real-time badge and lifecycle syncing without re-fetching on enquiries change or window focus
@@ -1093,12 +1148,17 @@ export default function EnquiryList({
     onConfirm: () => {},
   });
 
-  // Pagination State
-  const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState<number | 'All'>(25);
+  // Pagination State (restored from sessionStorage per workspace)
+  const [currentPage, setCurrentPage] = useState<number>(() => initialPersistedFilters.currentPage || 1);
+  const [itemsPerPage, setItemsPerPage] = useState<number | 'All'>(() => initialPersistedFilters.itemsPerPage ?? 25);
 
-  // Reset page to 1 when filters change to prevent empty states
+  // Reset page to 1 when filters change after initial mount to prevent empty states without clobbering restored page
+  const didMountFilterResetRef = React.useRef(false);
   React.useEffect(() => {
+    if (!didMountFilterResetRef.current) {
+      didMountFilterResetRef.current = true;
+      return;
+    }
     setCurrentPage(1);
   }, [searchQuery, statusFilter, salesPersonFilter, urgencyFilter, sourceFilter, quoteLifecycleFilter]);
 
@@ -1150,8 +1210,45 @@ export default function EnquiryList({
   };
   
   // Sort State
-  const [sortField, setSortField] = useState<'sn' | 'enquiry_date' | 'value_aed'>('sn');
-  const [sortAsc, setSortAsc] = useState(false);
+  const [sortField, setSortField] = useState<'sn' | 'enquiry_date' | 'value_aed'>(() => initialPersistedFilters.sortField || 'sn');
+  const [sortAsc, setSortAsc] = useState<boolean>(() => Boolean(initialPersistedFilters.sortAsc));
+
+  // Persist active search/filter/sort/page state in sessionStorage scoped by workspace ID
+  React.useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(
+          workspaceFilterStorageKey,
+          JSON.stringify({
+            search: searchInput,
+            statusFilter,
+            salesPersonFilter,
+            urgencyFilter,
+            sourceFilter,
+            quoteLifecycleFilter,
+            sortField,
+            sortAsc,
+            itemsPerPage,
+            currentPage
+          })
+        );
+      }
+    } catch {
+      // Ignore storage quota or iframe restrictions
+    }
+  }, [
+    workspaceFilterStorageKey,
+    searchInput,
+    statusFilter,
+    salesPersonFilter,
+    urgencyFilter,
+    sourceFilter,
+    quoteLifecycleFilter,
+    sortField,
+    sortAsc,
+    itemsPerPage,
+    currentPage
+  ]);
 
   const isEditable = canCreateEnquiry(user, activeWorkspace);
 
@@ -1480,6 +1577,16 @@ export default function EnquiryList({
     };
   }, [authorizedEnquiries, activeQuotationByEnquiryId]);
 
+  const contactNameMap = React.useMemo(() => {
+    const map = new Map<string, string>();
+    (contacts || []).forEach((c) => {
+      if (c?.id && c.full_name) {
+        map.set(c.id, c.full_name);
+      }
+    });
+    return map;
+  }, [contacts]);
+
   // Filter Logic (Memoized)
   const filteredEnquiries = React.useMemo(() => {
     const q = (searchInput || searchQuery || '').toLowerCase().trim();
@@ -1487,12 +1594,24 @@ export default function EnquiryList({
 
     return (authorizedEnquiries || []).filter((e) => {
       if (!e) return false;
-      // 1. Search Query
+      // 1. Search Query (matches company, quote ref, S/N, contact person, subject, and project location)
       const compName = (e.company_id ? companyMap.get(e.company_id) : '') || (e as any)?.company_name || '';
       const compNameLower = String(compName).toLowerCase();
-      const ref = (e.quote_ref_no || '').toLowerCase();
+      const activeQuoteRef = e.id ? (activeQuotationByEnquiryId.get(e.id)?.formatted_quote_ref || '') : '';
+      const ref = `${e.quote_ref_no || ''} ${activeQuoteRef}`.toLowerCase();
       const snStr = e.sn != null ? String(e.sn) : '';
-      const matchText = !q || compNameLower.includes(q) || ref.includes(q) || snStr.includes(q);
+      const linkedContactName = e.contact_id ? contactNameMap.get(e.contact_id) || '' : '';
+      const contactLower = `${e.contact_person_name || ''} ${(e as any)?.contact_name || ''} ${linkedContactName}`.toLowerCase();
+      const subjectLower = (e.subject || '').toLowerCase();
+      const locationLower = (e.project_location || '').toLowerCase();
+      const matchText =
+        !q ||
+        compNameLower.includes(q) ||
+        ref.includes(q) ||
+        snStr.includes(q) ||
+        contactLower.includes(q) ||
+        subjectLower.includes(q) ||
+        locationLower.includes(q);
 
       // 2. Status
       const matchStatus =
@@ -1620,7 +1739,7 @@ export default function EnquiryList({
 
       return matchText && matchStatus && matchRep && matchUrgency && matchSource && matchQuoteLifecycle;
     });
-  }, [authorizedEnquiries, searchInput, searchQuery, statusFilter, salesPersonFilter, urgencyFilter, sourceFilter, quoteLifecycleFilter, activeQuotationByEnquiryId, companyMap, salespersonMap, salespersons]);
+  }, [authorizedEnquiries, searchInput, searchQuery, statusFilter, salesPersonFilter, urgencyFilter, sourceFilter, quoteLifecycleFilter, activeQuotationByEnquiryId, companyMap, contactNameMap, salespersonMap, salespersons]);
 
   // Sort Pipeline (Memoized independently from filtering)
   const sortedEnquiries = React.useMemo(() => {
@@ -1704,11 +1823,21 @@ export default function EnquiryList({
   const pageSize = itemsPerPage === 'All' ? Math.max(totalItems, 1) : Number(itemsPerPage) || 25;
   const totalPages = itemsPerPage === 'All' ? 1 : Math.ceil(totalItems / pageSize) || 1;
 
+  // Clamp restored or active page safely within valid bounds if data shrinks
+  React.useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    } else if (currentPage < 1) {
+      setCurrentPage(1);
+    }
+  }, [currentPage, totalPages]);
+
+  const safePage = Math.min(Math.max(currentPage, 1), totalPages);
   const paginatedEnquiries = React.useMemo(() => {
     if (itemsPerPage === 'All') return sortedEnquiries || [];
-    const startIndex = (currentPage - 1) * pageSize;
+    const startIndex = (safePage - 1) * pageSize;
     return (sortedEnquiries || []).slice(startIndex, startIndex + pageSize);
-  }, [sortedEnquiries, currentPage, itemsPerPage, pageSize]);
+  }, [sortedEnquiries, safePage, itemsPerPage, pageSize]);
 
   const [isSnGapBannerDismissed, setIsSnGapBannerDismissed] = useState(false);
 
@@ -2575,7 +2704,7 @@ export default function EnquiryList({
             <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search S/N, quote ref, client, contact..."
+              placeholder="Search S/N, quote ref, client, contact, subject, location..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               className="w-full h-9 bg-slate-50/50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-blue-500 rounded-lg py-1.5 pl-9 pr-8 text-[13px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none transition"
@@ -2723,6 +2852,36 @@ export default function EnquiryList({
           <>
             {/* Mobile Adaptive Quick-Action Card Stack (< 640px) */}
             <div className="block sm:hidden divide-y divide-slate-200 dark:divide-slate-800">
+              {isMarkingMode && (
+                <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/70 flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={paginatedEnquiries.length > 0 && paginatedEnquiries.every((eq) => eq.id && selectedEnquiryIds.includes(eq.id))}
+                      onChange={(evt) => {
+                        const pageIds = paginatedEnquiries.map((eq) => eq.id!).filter(Boolean);
+                        if (evt.target.checked) {
+                          setSelectedEnquiryIds((prev) => {
+                            const union = [...prev];
+                            pageIds.forEach((id) => {
+                              if (!union.includes(id)) union.push(id);
+                            });
+                            return union;
+                          });
+                        } else {
+                          setSelectedEnquiryIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+                        }
+                      }}
+                      className="rounded border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                      aria-label="Select all enquiries on current page"
+                    />
+                    <span>Select all on page</span>
+                  </label>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {selectedEnquiryIds.length} selected
+                  </span>
+                </div>
+              )}
               {paginatedEnquiries.map((e, index) => {
                 if (!e) return null;
                 const companyName = (e.company_id ? companyMap.get(e.company_id) : '') || (e as any)?.company_name || (e as any)?.client_company || 'Unknown Client';
@@ -2739,16 +2898,35 @@ export default function EnquiryList({
                 );
                 const contactPhoneRaw = primaryContact?.mobile || (primaryContact as any)?.phone || resolvedComp?.general_phone || '';
                 const cleanDigits = contactPhoneRaw.replace(/[^0-9]/g, '');
+                const isCardSelected = Boolean(e.id && selectedEnquiryIds.includes(e.id));
 
                 return (
                   <div
                     key={e.id || index}
-                    onClick={() => e.id && handleSelectEnquiry(e.id)}
-                    className="p-3.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition cursor-pointer space-y-2.5"
+                    onClick={() => {
+                      if (isMarkingMode && e.id) {
+                        handleToggleSelectRow(e.id, !isCardSelected);
+                        return;
+                      }
+                      if (e.id) handleSelectEnquiry(e.id);
+                    }}
+                    className={`p-3.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition cursor-pointer space-y-2.5 ${
+                      isCardSelected ? 'bg-blue-50/70 dark:bg-blue-950/30' : ''
+                    }`}
                   >
-                    {/* Top Row: S/N + Status Pill + Value */}
+                    {/* Top Row: Optional Checkbox + S/N + Status Pill + Value */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
+                        {isMarkingMode && e.id && (
+                          <input
+                            type="checkbox"
+                            checked={isCardSelected}
+                            onClick={(evt) => evt.stopPropagation()}
+                            onChange={(evt) => handleToggleSelectRow(e.id!, evt.target.checked)}
+                            className="rounded border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                            aria-label={`Select enquiry #${e.sn ?? index + 1} (${companyName})`}
+                          />
+                        )}
                         <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 font-mono font-bold text-xs text-slate-800 dark:text-slate-200">
                           #{e.sn ?? '—'}
                         </span>
@@ -2873,16 +3051,16 @@ export default function EnquiryList({
             </div>
 
             <div className="hidden sm:block w-full overflow-x-auto scrollbar-thin relative border-b border-slate-200 dark:border-slate-800">
-            <table className="w-full min-w-[960px] lg:min-w-0 lg:table-fixed text-left border-collapse">
+            <table className="w-full min-w-[1060px] table-fixed text-left border-collapse">
               <colgroup>
-                <col className={isMarkingMode ? 'w-[88px]' : 'w-[64px]'} />
+                <col className={isMarkingMode ? 'w-[86px]' : 'w-[64px]'} />
                 <col className="w-auto" />
-                <col className="w-[220px]" />
-                <col className="w-[48px]" />
-                <col className="w-[104px]" />
-                <col className="w-[152px]" />
-                <col className="w-[118px]" />
-                <col className="w-[140px]" />
+                <col className="w-[205px]" />
+                <col className="w-[46px]" />
+                <col className="w-[96px]" />
+                <col className="w-[146px]" />
+                <col className="w-[116px]" />
+                <col className="w-[136px]" />
               </colgroup>
               <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 shadow-[0_1px_0_0_rgba(226,232,240,1)] dark:shadow-[0_1px_0_0_rgba(30,41,59,1)] select-none">
                 <tr>

@@ -1,5 +1,5 @@
 import React, { useRef, useEffect } from 'react';
-import { LucideIcon, Menu } from 'lucide-react';
+import { LucideIcon } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { isSuperAdmin } from '../../utils/permissions';
 
@@ -52,20 +52,18 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   onOpenSidebar
 }) => {
   const clicksRef = useRef<number[]>([]);
+  const canAccessGodMode = isSuperAdmin(currentUser);
 
   const checkAndOpenGodMode = () => {
-    if (isSuperAdmin(currentUser)) {
-      if (onOpenSuperAdminConsole) {
-        onOpenSuperAdminConsole();
-      }
-      window.dispatchEvent(new CustomEvent('open-super-admin-console'));
-    } else {
-      console.warn('Super Admin trigger activated, but user lacks Super Admin privileges.');
-      alert('Access Denied: Super Admin privileges required for God Mode Console.');
+    if (!canAccessGodMode) return;
+    if (onOpenSuperAdminConsole) {
+      onOpenSuperAdminConsole();
     }
+    window.dispatchEvent(new CustomEvent('open-super-admin-console'));
   };
 
   const handleTitleClick = () => {
+    if (!canAccessGodMode) return;
     const now = Date.now();
     const recent = [...clicksRef.current.filter((t) => now - t <= 3000), now];
     clicksRef.current = recent;
@@ -76,6 +74,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   };
 
   useEffect(() => {
+    if (!canAccessGodMode) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.altKey && (e.key === 'g' || e.key === 'G')) {
         e.preventDefault();
@@ -84,7 +83,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentUser, onOpenSuperAdminConsole]);
+  }, [canAccessGodMode, onOpenSuperAdminConsole]);
 
   const badgeClasses: Record<NonNullable<PageHeaderBadge['variant']>, string> = {
     blue: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800',
@@ -99,35 +98,35 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   return (
     <div className={`relative shrink-0 w-full px-4 py-3 sm:px-6 sm:py-3.5 lg:px-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs ${className}`}>
       <div className={`${maxWidth} mx-auto w-full flex flex-wrap items-start xl:items-center justify-between gap-3 sm:gap-4`}>
-        {/* Left Info Column with Secret 5-click trigger — guaranteed min-width so title never truncates to "Call..." */}
+        {/* Left Info Column — guaranteed min-width so title never truncates awkwardly */}
         <div className="flex items-start sm:items-center space-x-3 sm:space-x-3.5 flex-1 min-w-[260px] sm:min-w-[320px]">
-          {onOpenSidebar && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenSidebar();
-              }}
-              className="md:hidden p-2 -ml-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer shrink-0"
-              title="Open Navigation Menu"
-              aria-label="Open Navigation Menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-          )}
-
           <div
-            onClick={handleTitleClick}
-            title="Secret Trigger: Click 5 times or press Ctrl+Shift+Alt+G for God Mode Console"
-            className="flex items-start sm:items-center space-x-3 sm:space-x-3.5 min-w-0 cursor-pointer select-none group flex-1"
+            onClick={canAccessGodMode ? handleTitleClick : undefined}
+            title={
+              canAccessGodMode
+                ? 'Super Admin Console (click 5 times or press Ctrl+Shift+Alt+G)'
+                : undefined
+            }
+            className={`flex items-start sm:items-center space-x-3 sm:space-x-3.5 min-w-0 flex-1 ${
+              canAccessGodMode ? 'cursor-pointer select-none group' : ''
+            }`}
           >
             {Icon && (
-              <div className="p-2 sm:p-2.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/80 dark:border-blue-800/60 rounded-xl text-blue-600 dark:text-blue-400 shrink-0 shadow-2xs group-hover:border-purple-500/50 transition mt-0.5 sm:mt-0">
+              <div
+                className={`p-2 sm:p-2.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/80 dark:border-blue-800/60 rounded-xl text-blue-600 dark:text-blue-400 shrink-0 shadow-2xs transition mt-0.5 sm:mt-0 ${
+                  canAccessGodMode ? 'group-hover:border-purple-500/50' : ''
+                }`}
+              >
                 {React.isValidElement(Icon) ? Icon : React.createElement(Icon as React.ComponentType<{ className?: string }>, { className: 'w-5 h-5 sm:w-6 sm:h-6' })}
               </div>
             )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
-                <h1 className="text-lg sm:text-xl lg:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight font-sans group-hover:text-purple-600 dark:group-hover:text-purple-400 transition whitespace-normal break-words">
+                <h1
+                  className={`text-lg sm:text-xl lg:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight font-sans transition whitespace-normal break-words ${
+                    canAccessGodMode ? 'group-hover:text-purple-600 dark:group-hover:text-purple-400' : ''
+                  }`}
+                >
                   {title}
                 </h1>
                 {badge && (

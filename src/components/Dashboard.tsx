@@ -13,6 +13,7 @@ import {
   SupplierBill
 } from '../types';
 import { isTaskPending } from '../services/taskService';
+import { CallLogRepository } from '../services/repositories/CallLogRepository';
 import { QuotationRepository } from '../services/repositories/QuotationRepository';
 import { ProcurementRepository } from '../services/repositories/ProcurementRepository';
 import type { ProcurementLaunchContext } from './ProcurementPayablesHub';
@@ -90,6 +91,13 @@ interface DashboardProps {
   onSelectEnquiry: (id: string) => void;
   callLogs?: CallLogEntry[];
   contacts?: Contact[];
+  setCallLogs?: React.Dispatch<React.SetStateAction<CallLogEntry[]>>;
+  setCompanies?: React.Dispatch<React.SetStateAction<Company[]>>;
+  setContacts?: React.Dispatch<React.SetStateAction<Contact[]>>;
+  callStatuses?: { name: string }[];
+  callOutcomes?: { name: string; sentiment?: string }[];
+  callPurposes?: { name: string }[];
+  triggerToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   user?: UserProfile | null;
   activeWorkspace?: Workspace;
   products?: Product[];
@@ -178,6 +186,13 @@ export default function Dashboard(props: DashboardProps) {
     onSelectEnquiry,
     callLogs = [],
     contacts = [],
+    setCallLogs,
+    setCompanies,
+    setContacts,
+    callStatuses,
+    callOutcomes,
+    callPurposes,
+    triggerToast,
     user,
     activeWorkspace,
     products = [],
@@ -191,6 +206,167 @@ export default function Dashboard(props: DashboardProps) {
   } = props;
 
   const [executionModalTask, setExecutionModalTask] = useState<any | null>(null);
+
+  const handleDashboardTaskSuccess = (savedLog: CallLogEntry, spawnedLog?: CallLogEntry) => {
+    CallLogRepository.saveLocalOnly(savedLog).catch((err) =>
+      console.warn('[Dashboard] Failed to cache savedLog:', err)
+    );
+    if (spawnedLog) {
+      CallLogRepository.saveLocalOnly(spawnedLog).catch((err) =>
+        console.warn('[Dashboard] Failed to cache spawnedLog:', err)
+      );
+    }
+    if (setCallLogs) {
+      setCallLogs((prev) => {
+        let next = prev.map((l) => (l.id === savedLog.id ? { ...l, ...savedLog } : l));
+        if (!prev.some((l) => l.id === savedLog.id)) {
+          next = [savedLog, ...next];
+        }
+        if (spawnedLog) {
+          next = [spawnedLog, ...next.filter((l) => l.id !== spawnedLog.id)];
+        }
+        return next;
+      });
+    }
+    if (savedLog.company_id && setCompanies) {
+      const nowIso = new Date().toISOString();
+      const nextDate = spawnedLog
+        ? spawnedLog.next_followup_date || spawnedLog.date
+        : isTaskPending(savedLog)
+        ? savedLog.next_followup_date || savedLog.date
+        : null;
+      const finalNext = nextDate && nextDate.trim() !== '' ? nextDate.trim() : null;
+      setCompanies((prev) =>
+        prev.map((c) =>
+          c.id === savedLog.company_id
+            ? {
+                ...c,
+                lastContactedAt: nowIso,
+                lastContactedChannel: savedLog.channel || 'Phone Call',
+                lastContactedBy: savedLog.sales_person || savedLog.logged_by || 'User',
+                nextFollowUpAt: finalNext,
+                last_contacted_at: nowIso,
+                next_followup_at: finalNext,
+                updatedAt: nowIso
+              }
+            : c
+        )
+      );
+    }
+  };
+
+  const handleDashboardCompleteTask = (completedTask: CallLogEntry) => {
+    const sourceTaskId = executionModalTask?.id;
+    const nowIso = new Date().toISOString();
+    CallLogRepository.saveLocalOnly(completedTask).catch((err) =>
+      console.warn('[Dashboard] Failed to cache completed task:', err)
+    );
+    if (setCallLogs) {
+      setCallLogs((prev) => {
+        let updated = prev.map((l) => {
+          if (l.id === completedTask.id) {
+            return { ...l, ...completedTask };
+          }
+          if (sourceTaskId && l.id === sourceTaskId) {
+            return {
+              ...l,
+              next_followup_date: null,
+              followup_resolved: true,
+              followup_resolved_at: nowIso,
+              status: 'Completed' as any
+            };
+          }
+          return l;
+        });
+        if (!prev.some((l) => l.id === completedTask.id)) {
+          updated = [completedTask, ...updated];
+        }
+        return updated;
+      });
+    }
+    setExecutionModalTask(null);
+    triggerToast?.('Follow-up completed and removed from radar.', 'success');
+  };
+
+  const handleDashboardRescheduleTask = (rescheduledTask: CallLogEntry, newDate: string) => {
+    const nowIso = new Date().toISOString();
+    const finalNext = newDate && newDate.trim() !== '' ? newDate.trim() : rescheduledTask.next_followup_date || null;
+    CallLogRepository.saveLocalOnly(rescheduledTask).catch((err) =>
+      console.warn('[Dashboard] Failed to cache rescheduled task:', err)
+    );
+    if (setCallLogs) {
+      setCallLogs((prev) =>
+        prev.map((l) => (l.id === rescheduledTask.id ? { ...l, ...rescheduledTask } : l))
+      );
+    }
+    if (rescheduledTask.company_id && setCompanies) {
+      setCompanies((prev) =>
+        prev.map((c) =>
+          c.id === rescheduledTask.company_id
+            ? {
+                ...c,
+                nextFollowUpAt: finalNext,
+                next_followup_at: finalNext,
+                updatedAt: nowIso
+              }
+            : c
+        )
+      );
+    }
+    setExecutionModalTask(null);
+    triggerToast?.(
+      `Follow-up rescheduled to ${newDate ? new Date(newDate).toLocaleDateString() : 'new date'}.`,
+      'success'
+    );
+  };
+
+  const handleDashboardCancelTask = (cancelledTask: CallLogEntry) => {
+    const sourceTaskId = executionModalTask?.id;
+    const nowIso = new Date().toISOString();
+    CallLogRepository.saveLocalOnly(cancelledTask).catch((err) =>
+      console.warn('[Dashboard] Failed to cache cancelled task:', err)
+    );
+    if (setCallLogs) {
+      setCallLogs((prev) => {
+        const updated = prev.map((l) => {
+          if (l.id === cancelledTask.id) {
+            return { ...l, ...cancelledTask };
+          }
+          if (sourceTaskId && l.id === sourceTaskId) {
+            return {
+              ...l,
+              next_followup_date: null,
+              next_action_status: 'CANCELLED',
+              followup_resolved: true,
+              followup_resolved_at: nowIso,
+              status: 'CANCELLED' as any
+            };
+          }
+          return l;
+        });
+        return prev.some((l) => l.id === cancelledTask.id)
+          ? updated
+          : [cancelledTask, ...updated];
+      });
+    }
+    const targetCompanyId = cancelledTask.company_id || executionModalTask?.company_id;
+    if (targetCompanyId && setCompanies) {
+      setCompanies((prev) =>
+        prev.map((c) =>
+          c.id === targetCompanyId
+            ? {
+                ...c,
+                nextFollowUpAt: null,
+                next_followup_at: null,
+                updatedAt: nowIso
+              }
+            : c
+        )
+      );
+    }
+    setExecutionModalTask(null);
+    triggerToast?.('Follow-up cancelled and removed from radar.', 'info');
+  };
   const [activeDomainTab, setActiveDomainTab] = useState<'all' | 'sales' | 'procurement' | 'inventory' | 'operations'>('all');
   const [commercialFeedFilter, setCommercialFeedFilter] = useState<'recent' | 'high_value' | 'expiring'>('recent');
   const [opsQueueFilter, setOpsQueueFilter] = useState<'all' | 'grn' | 'bills' | 'stock'>('all');
@@ -2399,19 +2575,21 @@ export default function Dashboard(props: DashboardProps) {
           targetCompanyId={executionModalTask?.company_id}
           initialTaskId={executionModalTask?.id}
           user={user}
+          activeWorkspace={activeWorkspace}
           callLogs={callLogs}
           contacts={contacts}
           companies={companies}
           enquiries={enquiries}
-          onCompleteTask={() => {
-            setExecutionModalTask(null);
-          }}
-          onRescheduleTask={() => {
-            setExecutionModalTask(null);
-          }}
-          onCancelTask={() => {
-            setExecutionModalTask(null);
-          }}
+          setCallLogs={setCallLogs}
+          setCompanies={setCompanies}
+          setContacts={setContacts}
+          callStatuses={callStatuses}
+          callOutcomes={callOutcomes}
+          callPurposes={callPurposes}
+          onSuccess={handleDashboardTaskSuccess}
+          onCompleteTask={handleDashboardCompleteTask}
+          onRescheduleTask={handleDashboardRescheduleTask}
+          onCancelTask={handleDashboardCancelTask}
         />
       )}
     </PageBody>
