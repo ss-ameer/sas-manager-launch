@@ -8,8 +8,14 @@ import {
 import { normalizeExtractedLineItems } from './aiExtractionNormalizer';
 
 import {
+  normalizeCompanyScanResult,
+  type NormalizedCompanyScanResult,
+} from './companyScanNormalizer';
+
+import {
   getExtractionSystemPrompt,
   getCatalogExtractionSystemPrompt,
+  getCompanyScanSystemPrompt,
   type CatalogParentFamilyHint,
   type CatalogExtractionPromptContext,
   AVAILABLE_GEMINI_MODELS,
@@ -22,6 +28,7 @@ import {
 export {
   getExtractionSystemPrompt,
   getCatalogExtractionSystemPrompt,
+  getCompanyScanSystemPrompt,
   type CatalogParentFamilyHint,
   type CatalogExtractionPromptContext,
   AVAILABLE_GEMINI_MODELS,
@@ -932,5 +939,186 @@ export async function extractCatalogProductsWithAI(params: {
   const serverData = await serverRes.json();
   return normalizeExtractedCatalogBatch(serverData, serverData?._ai_model_used || 'server-cascade');
 }
+
+export interface CompanyScanAttachmentInput {
+  fileName: string;
+  mimeType: string;
+  content: string;
+  isBase64: boolean;
+}
+
+/** Max parts sent in one company scan request (e.g. front + back business card + optional text note). */
+export const MAX_COMPANY_SCAN_ATTACHMENTS = 3;
+
+/**
+ * Client-side base64 payload ceiling (~3.8 MB) to stay safely under Vercel's 4.5 MB
+ * serverless function request body limit after JSON serialization and headers.
+ */
+export const MAX_COMPANY_SCAN_BASE64_BYTES = Math.floor(3.8 * 1024 * 1024);
+
+/**
+ * Validates the combined base64 payload size across company scan attachments before POSTing.
+ * Throws a clear, actionable error if the combined base64 payload exceeds 3.8 MB.
+ */
+export function validateCompanyScanPayloadBudget(
+  attachments: CompanyScanAttachmentInput[]
+): { totalBase64Bytes: number } {
+  let totalBase64Bytes = 0;
+  for (const att of attachments) {
+    if (!att || !att.isBase64 || typeof att.content !== 'string') continue;
+    const rawB64 = att.content.includes(',') ? att.content.split(',')[1] : att.content;
+    totalBase64Bytes += rawB64.length;
+  }
+
+  if (totalBase64Bytes > MAX_COMPANY_SCAN_BASE64_BYTES) {
+    const actualMb = (totalBase64Bytes / (1024 * 1024)).toFixed(2);
+    throw new Error(
+      `Combined scan payload is too large (${actualMb} MB encoded; maximum allowed is 3.80 MB). Please upload a smaller PDF (under ~2.8 MB) or take a clear screenshot/photo of the page instead.`
+    );
+  }
+
+  return { totalBase64Bytes };
+}
+
+/**
+ * Scans 1-3 company source attachments (business card front/back, UAE trade license,
+ * VAT/TRN certificate, letterhead, or pasted email signature) via `POST /api/gemini/extract-enquiry`
+ * using `mode: 'company_scan'`, and returns a normalized `NormalizedCompanyScanResult`.
+ */
+export async function scanCompanyWithAI(params: {
+  files?: File[];
+  rawText?: string;
+  attachments?: CompanyScanAttachmentInput[];
+  industryOptions?: string[];
+  apiKey?: string;
+  preferredModel?: string;
+  scanMode?: 'fast' | 'deep';
+  signal?: AbortSignal;
+  onStatusUpdate?: (status: string) => void;
+}): Promise<NormalizedCompanyScanResult> {
+  const {
+    files = [],
+    rawText = '',
+    attachments: providedAttachments = [],
+    industryOptions = [],
+    signal,
+    preferredModel = 'auto',
+    scanMode = 'fast',
+    onStatusUpdate,
+  } = params;
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  const preparedAttachments: CompanyScanAttachmentInput[] = [];
+
+  // 1. Include any pre-prepared attachments
+  for (const att of providedAttachments) {
+    if (preparedAttachments.length >= MAX_COMPANY_SCAN_ATTACHMENTS) break;
+    if (!att || typeof att.content !== 'string' || !att.content.trim()) continue;
+    preparedAttachments.push({
+      fileName: att.fileName || `Attachment_${preparedAttachments.length + 1}`,
+      mimeType: att.mimeType || (att.isBase64 ? 'image/jpeg' : 'text/plain'),
+      content:
+        att.isBase64 && att.content.includes(',') ? att.content.split(',')[1] : att.content,
+      isBase64: Boolean(att.isBase64),
+    });
+  }
+
+  // 2. Prepare uploaded File objects using existing multimodal file optimizer
+  for (const file of files) {
+    if (preparedAttachments.length >= MAX_COMPANY_SCAN_ATTACHMENTS) break;
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const prepared = await prepareCatalogFileForAiExtraction(file, onStatusUpdate);
+    preparedAttachments.push({
+      fileName: prepared.fileName,
+      mimeType: prepared.mimeType,
+      content:
+        prepared.isBase64 && prepared.content.includes(',')
+          ? prepared.content.split(',')[1]
+          : prepared.content,
+      isBase64: prepared.isBase64,
+    });
+  }
+
+  // 3. Append optional pasted email signature / card note text if within 3-part cap
+  const trimmedText = rawText.trim();
+  if (trimmedText && preparedAttachments.length < MAX_COMPANY_SCAN_ATTACHMENTS) {
+    preparedAttachments.push({
+      fileName: 'pasted_signature_or_notes.txt',
+      mimeType: 'text/plain',
+      content: trimmedText,
+      isBase64: false,
+    });
+  }
+
+  if (preparedAttachments.length === 0) {
+    throw new Error(
+      'Please upload a business card, trade license, TRN certificate, or paste an email signature to scan.'
+    );
+  }
+
+  // Enforce client-side 3.8 MB base64 budget BEFORE sending request over the network
+  validateCompanyScanPayloadBudget(preparedAttachments);
+
+  const resolvedKey =
+    (params.apiKey && params.apiKey.trim()) ||
+    (typeof window !== 'undefined' ? localStorage.getItem('omni_user_gemini_api_key')?.trim() : '') ||
+    '';
+
+  const scanLabel = scanMode === 'deep' ? 'Deep Scan' : 'Fast Scan';
+  const modelLabel =
+    preferredModel && preferredModel !== 'auto' ? preferredModel : 'AI company scanner';
+  onStatusUpdate?.(`Scanning company details with ${modelLabel} (${scanLabel})...`);
+
+  const { getFirebaseAuthHeaders } = await import('./firebaseAuthHeaders');
+  const authHeaders = await getFirebaseAuthHeaders();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...authHeaders,
+  };
+  if (resolvedKey) {
+    headers['x-user-gemini-api-key'] = resolvedKey;
+  }
+
+  const serverRes = await fetch('/api/gemini/extract-enquiry', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      mode: 'company_scan',
+      attachments: preparedAttachments,
+      industryOptions,
+      preferredModel,
+      scanMode,
+    }),
+    signal,
+  });
+
+  if (!serverRes.ok) {
+    let errPayload: any = null;
+    try {
+      errPayload = await serverRes.json();
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(
+      errPayload?.error ||
+        `AI company scan failed (${serverRes.status}). Please verify your Gemini API configuration.`
+    );
+  }
+
+  const serverData = await serverRes.json();
+  return normalizeCompanyScanResult(
+    {
+      ...serverData,
+      _ai_model_used: serverData?._ai_model_used || 'server-cascade',
+    },
+    industryOptions
+  );
+}
+
 
 

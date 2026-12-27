@@ -207,6 +207,9 @@ export interface Company extends SoftDeleteFields {
   address?: string;
   tax_registration_no?: string;
   trn?: string;
+  trade_license_no?: string;
+  trade_license_expiry?: string;
+  trade_license_authority?: string;
   default_currency?: string;
   default_payment_terms?: string;
   default_incoterms?: string;

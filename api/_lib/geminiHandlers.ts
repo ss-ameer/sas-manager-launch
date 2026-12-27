@@ -21,6 +21,7 @@ import {
 import {
   getExtractionSystemPrompt,
   getCatalogExtractionSystemPrompt,
+  getCompanyScanSystemPrompt,
   DEFAULT_MODEL_CASCADE,
   DEEP_MODEL_CASCADE,
   buildCompatibleGenerationConfig,
@@ -530,47 +531,118 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     console.log(`[1/5] Incoming payload received. Timestamp: ${new Date().toISOString()}`);
 
     const {
+      mode = "enquiry",
       fileName,
       mimeType,
       content,
       isBase64,
+      attachments,
       salespersons,
+      industryOptions,
       preferredModel = "auto",
       scanMode = "fast",
     } = body;
 
-    if (!content) {
-      console.error(`[ERROR] Missing file content to analyze.`);
-      return res.status(400).json({ error: "Missing file content to analyze" });
-    }
-
+    const isCompanyScanMode = mode === "company_scan";
     const normalizedScanMode: "fast" | "deep" = scanMode === "deep" ? "deep" : "fast";
-    const contentSizeKb = (String(content).length / 1024).toFixed(2);
-    console.log(
-      `[2/5] File metadata: Name="${fileName}", MimeType="${mimeType}", Size=${contentSizeKb} KB, isBase64=${isBase64}, scanMode=${normalizedScanMode}`
-    );
 
     const prepareStart = Date.now();
-    const base64Payload =
-      isBase64 && typeof content === "string" && content.includes(",")
-        ? content.split(",")[1]
-        : content;
-    const filePart = isBase64
-      ? {
-          inlineData: {
-            mimeType: mimeType || "image/png",
-            data: base64Payload,
-          },
+    let contentParts: Array<Record<string, any>> = [];
+
+    if (isCompanyScanMode) {
+      const rawAttachments: Array<{
+        fileName?: string;
+        mimeType?: string;
+        content?: string;
+        isBase64?: boolean;
+      }> =
+        Array.isArray(attachments) && attachments.length > 0
+          ? attachments
+          : content
+          ? [{ fileName, mimeType, content, isBase64 }]
+          : [];
+
+      // Cap at max 3 parts (e.g. front + back of business card + optional text note)
+      const validAttachments = rawAttachments
+        .filter(
+          (att) =>
+            att &&
+            typeof att === "object" &&
+            typeof att.content === "string" &&
+            att.content.trim().length > 0
+        )
+        .slice(0, 3);
+
+      if (validAttachments.length === 0) {
+        console.error(`[ERROR] Missing company scan attachment or text content to analyze.`);
+        return res
+          .status(400)
+          .json({ error: "Missing company scan attachment or text content to analyze" });
+      }
+
+      const totalPayloadKb = (
+        validAttachments.reduce((sum, att) => sum + String(att.content || "").length, 0) / 1024
+      ).toFixed(2);
+      console.log(
+        `[2/5] Company scan payload: parts=${validAttachments.length}, totalSize=${totalPayloadKb} KB, scanMode=${normalizedScanMode}`
+      );
+
+      contentParts = validAttachments.map((att, idx) => {
+        const attName = att.fileName || `Attachment_${idx + 1}`;
+        const attContent = String(att.content || "");
+        if (att.isBase64) {
+          const base64Payload = attContent.includes(",")
+            ? attContent.split(",")[1]
+            : attContent;
+          return {
+            inlineData: {
+              mimeType: att.mimeType || "image/jpeg",
+              data: base64Payload,
+            },
+          };
         }
-      : {
-          text: `Document Name: ${fileName}\n\nDocument Plain Text:\n${content}`,
+        return {
+          text: `Document Name: ${attName}\n\nDocument Plain Text:\n${attContent}`,
         };
+      });
+    } else {
+      if (!content) {
+        console.error(`[ERROR] Missing file content to analyze.`);
+        return res.status(400).json({ error: "Missing file content to analyze" });
+      }
+
+      const contentSizeKb = (String(content).length / 1024).toFixed(2);
+      console.log(
+        `[2/5] File metadata: Name="${fileName}", MimeType="${mimeType}", Size=${contentSizeKb} KB, isBase64=${isBase64}, scanMode=${normalizedScanMode}`
+      );
+
+      const base64Payload =
+        isBase64 && typeof content === "string" && content.includes(",")
+          ? content.split(",")[1]
+          : content;
+      const filePart = isBase64
+        ? {
+            inlineData: {
+              mimeType: mimeType || "image/png",
+              data: base64Payload,
+            },
+          }
+        : {
+            text: `Document Name: ${fileName}\n\nDocument Plain Text:\n${content}`,
+          };
+      contentParts = [filePart];
+    }
+
     filePrepareTime = Date.now() - prepareStart;
     console.log(`[3/5] File payload prepared in ${filePrepareTime}ms.`);
 
-    const systemInstruction = getExtractionSystemPrompt(
-      Array.isArray(salespersons) ? salespersons : []
-    );
+    const systemInstruction = isCompanyScanMode
+      ? getCompanyScanSystemPrompt(Array.isArray(industryOptions) ? industryOptions : undefined)
+      : getExtractionSystemPrompt(Array.isArray(salespersons) ? salespersons : []);
+
+    const userPromptText = isCompanyScanMode
+      ? "Analyze the attached business card(s), UAE trade license, VAT/TRN certificate, letterhead, or pasted email signature and extract the company and contact details into the exact requested JSON format."
+      : "Analyze the attached document or raw Excel copy-pasted text and extract the enquiry details (including any sub_components for packages/sets) into the requested JSON format.";
 
     const safePreferredModel = sanitizePreferredModel(preferredModel);
     const defaultCascade =
@@ -586,7 +658,7 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     );
 
     console.log(
-      `[4/5] Initiating Track S2 extraction request to Gemini API (primary: ${modelsPool[0]})...`
+      `[4/5] Initiating ${isCompanyScanMode ? "Track U17 company scan" : "Track S2 extraction"} request to Gemini API (primary: ${modelsPool[0]})...`
     );
     const apiCallStart = Date.now();
     let usedModel = modelsPool[0];
@@ -599,9 +671,9 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
         const response = await ai.models.generateContent({
           model: modelName,
           contents: [
-            filePart,
+            ...contentParts,
             {
-              text: "Analyze the attached document or raw Excel copy-pasted text and extract the enquiry details (including any sub_components for packages/sets) into the requested JSON format.",
+              text: userPromptText,
             },
           ],
           config: {
@@ -635,7 +707,12 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     );
 
     const parseStart = Date.now();
-    if (parsedData && typeof parsedData === "object" && Array.isArray(parsedData.line_items)) {
+    if (
+      !isCompanyScanMode &&
+      parsedData &&
+      typeof parsedData === "object" &&
+      Array.isArray(parsedData.line_items)
+    ) {
       parsedData.line_items = normalizeExtractedLineItems(parsedData.line_items, {
         globalDeliveryPeriod: parsedData.delivery_period,
       });
