@@ -85,13 +85,15 @@ import {
   RotateCcw,
   CheckSquare,
   CheckCircle2,
-  SlidersHorizontal
+  SlidersHorizontal,
+  ScanLine
 } from 'lucide-react';
 import { isRecordOwner, canUserClickRecord, getSalespersonFullName, getUserWorkspaceRole, canDeleteRecords, isAdmin } from '../utils/permissions';
 import { computeCanonicalName, generateCompanySearchTerms, sanitizeWhatsAppNumber, getWhatsAppUrl } from '../utils/defaults';
 import { findDuplicateCompany, findDuplicateContact } from '../utils/fuzzyMatch';
 import { PageHeader, PageBody, CardPanel, KpiStatCard } from './layout/UiContainer';
 import CompanyExportModal from './CompanyExportModal';
+import ScanCompanyModal from './companies/ScanCompanyModal';
 
 
 const CreatableCombobox = ({ value, onChange, onCreateOption, options, placeholder, className }: any) => {
@@ -365,7 +367,7 @@ export default function CompanyModal({
       updatedAt: new Date().toISOString()
     };
     await safeSetDoc('companies', comp.id, updatedComp);
-    await CompanyRepository.saveCompany(updatedComp);
+    await CompanyRepository.saveCompanyLocalOnly(updatedComp);
     if (setCompanies) {
       setCompanies((prev) => prev.map((c) => (c.id === comp.id ? updatedComp : c)));
     }
@@ -849,6 +851,11 @@ export default function CompanyModal({
   const [notes, setNotes] = useState('');
   const [aliasesInput, setAliasesInput] = useState('');
   const [isInternalCompany, setIsInternalCompany] = useState<boolean>(false);
+  const [trnInput, setTrnInput] = useState('');
+  const [tradeLicenseNo, setTradeLicenseNo] = useState('');
+  const [tradeLicenseExpiry, setTradeLicenseExpiry] = useState('');
+  const [tradeLicenseAuthority, setTradeLicenseAuthority] = useState('');
+  const [showScanCompanyModal, setShowScanCompanyModal] = useState(false);
 
   // Contact Modal state
   const [contactModalOpen, setContactModalOpen] = useState(false);
@@ -1010,6 +1017,7 @@ export default function CompanyModal({
 
   // Progressive disclosure toggles for inline Add/Edit Company modal
   const [showInlineAliasesSection, setShowInlineAliasesSection] = useState(false);
+  const [showInlineComplianceSection, setShowInlineComplianceSection] = useState(false);
   const [showInlineLinksSection, setShowInlineLinksSection] = useState(false);
   const [showInlineNotesSection, setShowInlineNotesSection] = useState(false);
 
@@ -1037,7 +1045,12 @@ export default function CompanyModal({
     setNotes('');
     setAliasesInput('');
     setIsInternalCompany(false);
+    setTrnInput('');
+    setTradeLicenseNo('');
+    setTradeLicenseExpiry('');
+    setTradeLicenseAuthority('');
     setShowInlineAliasesSection(false);
+    setShowInlineComplianceSection(false);
     setShowInlineLinksSection(false);
     setShowInlineNotesSection(false);
     setDuplicateMatch(null);
@@ -1070,7 +1083,12 @@ export default function CompanyModal({
     setNotes('');
     setAliasesInput('');
     setIsInternalCompany(false);
+    setTrnInput('');
+    setTradeLicenseNo('');
+    setTradeLicenseExpiry('');
+    setTradeLicenseAuthority('');
     setShowInlineAliasesSection(false);
+    setShowInlineComplianceSection(false);
     setShowInlineLinksSection(false);
     setShowInlineNotesSection(false);
     setDuplicateMatch(null);
@@ -1152,7 +1170,12 @@ export default function CompanyModal({
     setTemperature(comp.temperature || 'Cold');
     setNotes(comp.notes || '');
     setAliasesInput((comp.aliases || []).join(', '));
+    setTrnInput(comp.trn || comp.tax_registration_no || '');
+    setTradeLicenseNo(comp.trade_license_no || '');
+    setTradeLicenseExpiry(comp.trade_license_expiry || '');
+    setTradeLicenseAuthority(comp.trade_license_authority || '');
     setShowInlineAliasesSection(Boolean((comp.aliases && comp.aliases.length > 0) || comp.isInternalCompany || comp.country_code));
+    setShowInlineComplianceSection(Boolean(comp.trn || comp.tax_registration_no || comp.trade_license_no || comp.trade_license_expiry || comp.trade_license_authority));
     setShowInlineLinksSection(Boolean((comp.links && comp.links.some(l => l.url && l.url.trim())) || comp.website));
     setShowInlineNotesSection(Boolean(comp.notes && comp.notes.trim()));
     setDuplicateMatch(null);
@@ -1272,6 +1295,11 @@ export default function CompanyModal({
       phones: legacyPhones as any,
       emails: legacyEmails as any,
       restricted_lines: editingRestrictedLines,
+      trn: trnInput.trim() || undefined,
+      tax_registration_no: trnInput.trim() || undefined,
+      trade_license_no: tradeLicenseNo.trim() || undefined,
+      trade_license_expiry: tradeLicenseExpiry.trim() || undefined,
+      trade_license_authority: tradeLicenseAuthority.trim() || undefined,
       relationship,
       temperature,
       is_dnc: temperature === 'DNC',
@@ -1294,7 +1322,7 @@ export default function CompanyModal({
           ...rawCompany,
           restricted_lines: editingRestrictedLines
         });
-        await CompanyRepository.updateCompany(editingCompany.id, updatedComp);
+        await CompanyRepository.updateCompanyLocalOnly(editingCompany.id, updatedComp);
         await logAudit(editingCompany.id, 'company', 'update', editingCompany, rawCompany);
 
         if (setCompanies) {
@@ -1315,7 +1343,7 @@ export default function CompanyModal({
         const res = await safeAddDoc('companies', rawCompany);
         const newId = res?.id || ('comp_' + Date.now());
         const newComp: Company = { id: newId, ...rawCompany };
-        await CompanyRepository.saveCompany(newComp);
+        await CompanyRepository.saveCompanyLocalOnly(newComp);
         await logAudit(newId, 'company', 'create', null, rawCompany);
 
         if (setCompanies) {
@@ -1612,7 +1640,7 @@ export default function CompanyModal({
             general_email: remainingEmails[0]?.value || remainingEmails[0]?.email || '',
             updatedAt: new Date().toISOString()
           });
-          await CompanyRepository.updateCompany(targetComp.id!, updatedCompany);
+          await CompanyRepository.updateCompanyLocalOnly(targetComp.id!, updatedCompany);
           if (setCompanies) {
             setCompanies((prev) => prev.map((c) => (c.id === targetComp.id ? updatedCompany : c)));
           }
@@ -1634,6 +1662,7 @@ export default function CompanyModal({
       const res = await safeAddDoc('contacts', rawContact);
       const newId = res?.id || ('cont_' + Date.now());
       const newContact: Contact = { id: newId, ...rawContact };
+      await CompanyRepository.saveContactLocalOnly(newContact);
       await logAudit(newId, 'contact', 'create', null, rawContact);
 
       if (setContacts) {
@@ -2082,67 +2111,80 @@ export default function CompanyModal({
             : undefined
         }
         beforePrimaryActions={
-          <div className="relative" ref={exportDropdownRef}>
-            <button
-              type="button"
-              onClick={() => setIsExportDropdownOpen((prev) => !prev)}
-              className={`h-9 px-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border font-semibold text-xs rounded-xl transition duration-150 flex items-center gap-1.5 shadow-2xs cursor-pointer ${
-                isExportDropdownOpen
-                  ? 'border-blue-400 ring-2 ring-blue-500/15'
-                  : 'border-slate-200 dark:border-slate-700'
-              }`}
-              title="Directory export and print tools"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-              <span>Tools</span>
-              <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isExportDropdownOpen ? 'rotate-180' : ''}`} />
-            </button>
+          <div className="flex items-center gap-2">
+            <div className="relative" ref={exportDropdownRef}>
+              <button
+                type="button"
+                onClick={() => setIsExportDropdownOpen((prev) => !prev)}
+                className={`h-9 px-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border font-semibold text-xs rounded-xl transition duration-150 flex items-center gap-1.5 shadow-2xs cursor-pointer ${
+                  isExportDropdownOpen
+                    ? 'border-blue-400 ring-2 ring-blue-500/15'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+                title="Directory export and print tools"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>Tools</span>
+                <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isExportDropdownOpen ? 'rotate-180' : ''}`} />
+              </button>
 
-            {isExportDropdownOpen && (
-              <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsExportDropdownOpen(false);
-                    setShowExportModal(true);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-600 flex items-center space-x-2.5 transition cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Export Hub</div>
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">Custom fields, PDF &amp; CSV</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsExportDropdownOpen(false);
-                    handleExportDirectoryCSV();
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center space-x-2.5 transition cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Quick CSV Export</div>
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">Download current directory</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsExportDropdownOpen(false);
-                    handlePrintDirectoryPDF();
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center space-x-2.5 transition cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <div>
-                    <div className="font-semibold">Print / Save PDF</div>
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">Print-ready PDF report</div>
-                  </div>
-                </button>
-              </div>
+              {isExportDropdownOpen && (
+                <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsExportDropdownOpen(false);
+                      setShowExportModal(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-600 flex items-center space-x-2.5 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Export Hub</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Custom fields, PDF &amp; CSV</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsExportDropdownOpen(false);
+                      handleExportDirectoryCSV();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center space-x-2.5 transition cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Quick CSV Export</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Download current directory</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsExportDropdownOpen(false);
+                      handlePrintDirectoryPDF();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center space-x-2.5 transition cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Print / Save PDF</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Print-ready PDF report</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+            {isEditable && (
+              <button
+                type="button"
+                onClick={() => setShowScanCompanyModal(true)}
+                className="h-9 px-3 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 font-semibold text-xs rounded-xl transition duration-150 flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
+                title="Scan business card, UAE trade license, TRN certificate, or email signature"
+              >
+                <ScanLine className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-300" />
+                <span>Scan to Register</span>
+              </button>
             )}
           </div>
         }
@@ -3418,6 +3460,18 @@ export default function CompanyModal({
 
                     <button
                       type="button"
+                      onClick={() => setShowInlineComplianceSection((prev) => !prev)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
+                        showInlineComplianceSection || trnInput.trim() || tradeLicenseNo.trim() || tradeLicenseExpiry.trim() || tradeLicenseAuthority.trim()
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60'
+                          : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{showInlineComplianceSection ? '−' : '+'} Tax TRN &amp; Trade License</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setShowInlineLinksSection((prev) => !prev)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
                         showInlineLinksSection || companyLinks.some((l) => l.url.trim())
@@ -3441,6 +3495,63 @@ export default function CompanyModal({
                     </button>
                   </div>
                 </div>
+
+                {showInlineComplianceSection && (
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 space-y-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                      Tax TRN &amp; UAE Trade License Details
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                          Tax ID / TRN #
+                        </label>
+                        <input
+                          type="text"
+                          value={trnInput}
+                          onChange={(e) => setTrnInput(e.target.value)}
+                          placeholder="e.g. 100239481900003"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                          Trade License No.
+                        </label>
+                        <input
+                          type="text"
+                          value={tradeLicenseNo}
+                          onChange={(e) => setTradeLicenseNo(e.target.value)}
+                          placeholder="e.g. CN-1234567 / 890123"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                          License Expiry
+                        </label>
+                        <input
+                          type="date"
+                          value={tradeLicenseExpiry}
+                          onChange={(e) => setTradeLicenseExpiry(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                          Licensing Authority
+                        </label>
+                        <input
+                          type="text"
+                          value={tradeLicenseAuthority}
+                          onChange={(e) => setTradeLicenseAuthority(e.target.value)}
+                          placeholder="e.g. Dubai DED / Sharjah SEDD / JAFZA"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {showInlineAliasesSection && (
                   <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 space-y-4">
@@ -4032,6 +4143,55 @@ export default function CompanyModal({
           companies={companies}
           contacts={contacts}
           activeWorkspace={activeWorkspace}
+        />
+      )}
+
+      {showScanCompanyModal && (
+        <ScanCompanyModal
+          isOpen={showScanCompanyModal}
+          onClose={() => setShowScanCompanyModal(false)}
+          workspaceId={activeWorkspace?.id || 'ws_default'}
+          companies={companies}
+          contacts={contacts}
+          industryOptions={distinctRawBusinessTypes}
+          triggerToast={(msg, type) => {
+            const mappedType: 'success' | 'info' | 'error' =
+              type === 'error' ? 'error' : type === 'success' ? 'success' : 'info';
+            if (triggerToast) {
+              triggerToast(msg, mappedType);
+            } else {
+              setLocalToast({ text: msg, type: mappedType });
+            }
+          }}
+          onComplete={({ company, contacts: addedContacts }) => {
+            if (setCompanies) {
+              setCompanies((prev) =>
+                prev.some((c) => c.id === company.id)
+                  ? prev.map((c) => (c.id === company.id ? company : c))
+                  : [company, ...prev]
+              );
+            }
+            if (setContacts && addedContacts.length > 0) {
+              setContacts((prev) => {
+                const existingIds = new Set(prev.map((c) => c.id));
+                const next = [...prev];
+                for (const ct of addedContacts) {
+                  if (ct.id && existingIds.has(ct.id)) {
+                    const idx = next.findIndex((x) => x.id === ct.id);
+                    if (idx >= 0) next[idx] = ct;
+                  } else {
+                    next.unshift(ct);
+                    if (ct.id) existingIds.add(ct.id);
+                  }
+                }
+                return next;
+              });
+            }
+            if (company.id) {
+              setSelectedCompanyId(company.id);
+            }
+            setShowScanCompanyModal(false);
+          }}
         />
       )}
 

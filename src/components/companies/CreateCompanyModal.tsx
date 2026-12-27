@@ -264,7 +264,7 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
       };
 
       await safeUpdateDoc('companies', duplicateMatch.id, updatedData);
-      await CompanyRepository.updateCompany(duplicateMatch.id, updatedData);
+      await CompanyRepository.updateCompanyLocalOnly(duplicateMatch.id, updatedData);
 
       const updatedCompany: Company = {
         ...duplicateMatch,
@@ -381,7 +381,7 @@ export const CreateCompanyModal: React.FC<CreateCompanyModalProps> = ({
       const newId = res?.id || `comp_${Date.now()}`;
       const createdCompany: Company = { id: newId, ...newCompanyPayload };
 
-      await CompanyRepository.saveCompany(createdCompany);
+      await CompanyRepository.saveCompanyLocalOnly(createdCompany);
 
       try {
         await recordAuditLog({

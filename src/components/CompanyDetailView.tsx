@@ -316,7 +316,7 @@ export const CompanyDetailView: React.FC<CompanyDetailViewProps> = ({
 
     const isVendorOrHasProcurement =
       (company.relationship || '').toLowerCase().includes('vendor') ||
-      Boolean(company.tax_registration_no) ||
+      Boolean(company.trn || company.tax_registration_no) ||
       Boolean(company.vendor_bank_details?.iban || company.vendor_bank_details?.bank_name) ||
       linkedPOs.length > 0 ||
       linkedBills.length > 0 ||
@@ -786,6 +786,47 @@ export const CompanyDetailView: React.FC<CompanyDetailViewProps> = ({
             </div>
           ) : null}
 
+          {/* Tax TRN & Trade License Compliance Metadata */}
+          {(company.trn || company.tax_registration_no || company.trade_license_no || company.trade_license_expiry || company.trade_license_authority) && (
+            <div className="space-y-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 p-4 rounded-xl">
+              <h4 className={`${DETAIL_HEADER_CLASSES} font-mono`}>Tax TRN &amp; Trade License</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                {(company.trn || company.tax_registration_no) && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">TRN / Tax ID</div>
+                    <div className="font-mono font-bold text-slate-800 dark:text-slate-100 mt-0.5 truncate">
+                      {company.trn || company.tax_registration_no}
+                    </div>
+                  </div>
+                )}
+                {company.trade_license_no && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Trade License No.</div>
+                    <div className="font-mono font-bold text-slate-800 dark:text-slate-100 mt-0.5 truncate">
+                      {company.trade_license_no}
+                    </div>
+                  </div>
+                )}
+                {company.trade_license_expiry && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">License Expiry</div>
+                    <div className="font-mono font-semibold text-slate-800 dark:text-slate-100 mt-0.5 truncate">
+                      {company.trade_license_expiry}
+                    </div>
+                  </div>
+                )}
+                {company.trade_license_authority && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Licensing Authority</div>
+                    <div className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 truncate">
+                      {company.trade_license_authority}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Vendor Procurement & Payables Statement */}
           {vendorPayablesSummary && (
             <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -795,9 +836,9 @@ export const CompanyDetailView: React.FC<CompanyDetailViewProps> = ({
                   <span>Vendor Procurement &amp; Payables Statement</span>
                 </h4>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {company.tax_registration_no && (
+                  {(company.trn || company.tax_registration_no) && (
                     <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[10.5px] font-bold">
-                      TRN: {company.tax_registration_no}
+                      TRN: {company.trn || company.tax_registration_no}
                     </span>
                   )}
                   {onLaunchProcurement && (

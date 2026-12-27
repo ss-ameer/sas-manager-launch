@@ -39,8 +39,10 @@ import {
   Briefcase,
   UserPlus,
   Zap,
-  Edit2
+  Edit2,
+  ScanLine
 } from 'lucide-react';
+import ScanCompanyModal from './companies/ScanCompanyModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { useEntityEdit } from '../context/EntityEditContext';
 import { safeAddDoc, safeSetDoc, safeUpdateDoc } from '../firebase';
@@ -414,6 +416,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
 }) => {
   const { openEditCompany, openEditContact } = useEntityEdit();
   const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [showScanCompanyModal, setShowScanCompanyModal] = useState(false);
 
   // Internal Ops State Hooks
   const [isInternalOps, setIsInternalOps] = useState<boolean>(
@@ -1756,7 +1759,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
       onUpdateCompany(updatedComp);
     }
     await safeSetDoc('companies', targetId, updatedComp);
-    await CompanyRepository.saveCompany(updatedComp);
+    await CompanyRepository.saveCompanyLocalOnly(updatedComp);
   };
 
   const companyMainlines = useMemo(() => {
@@ -2252,8 +2255,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
               if (compUpdated) {
                 updatedComp.updatedAt = nowIso;
                 await safeSetDoc('companies', selectedCompanyId, updatedComp);
-                await CompanyRepository.updateCompany(selectedCompanyId, updatedComp);
-                await CompanyRepository.saveCompany(updatedComp);
+                await CompanyRepository.saveCompanyLocalOnly(updatedComp);
                 if (setCompanies) {
                   setCompanies((prev) => prev.map((c) => (c.id === selectedCompanyId ? updatedComp : c)));
                 }
@@ -2323,8 +2325,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
               if (compUpdated) {
                 updatedComp.updatedAt = nowIso;
                 await safeSetDoc('companies', selectedCompanyId, updatedComp);
-                await CompanyRepository.updateCompany(selectedCompanyId, updatedComp);
-                await CompanyRepository.saveCompany(updatedComp);
+                await CompanyRepository.saveCompanyLocalOnly(updatedComp);
                 if (setCompanies) {
                   setCompanies((prev) => prev.map((c) => (c.id === selectedCompanyId ? updatedComp : c)));
                 }
@@ -2412,7 +2413,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
                     };
 
                     await safeSetDoc('contacts', newContactId, newContact);
-                    await CompanyRepository.saveContact(newContact);
+                    await CompanyRepository.saveContactLocalOnly(newContact);
                     resolvedContactId = newContactId;
                     resolvedContactName = newContact.full_name;
                     resolvedContactPhone = newPhone;
@@ -2516,7 +2517,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
                     if (ctChanged) {
                       updatedCt.updatedAt = nowIso;
                       await safeSetDoc('contacts', updatedCt.id!, updatedCt);
-                      await CompanyRepository.saveContact(updatedCt);
+                      await CompanyRepository.saveContactLocalOnly(updatedCt);
                       if (setContacts) {
                         setContacts((prev) => prev.map((c) => (c.id === updatedCt.id ? updatedCt : c)));
                       }
@@ -2614,7 +2615,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
             }
 
             await safeSetDoc('companies', targetCompId, newComp);
-            await CompanyRepository.saveCompany(newComp);
+            await CompanyRepository.saveCompanyLocalOnly(newComp);
             targetComp = newComp;
 
             if (setCompanies) {
@@ -2713,7 +2714,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
               };
 
               await safeSetDoc('contacts', targetContactId, newContact);
-              await CompanyRepository.saveContact(newContact);
+              await CompanyRepository.saveContactLocalOnly(newContact);
 
               if (setContacts) {
                 setContacts((prev) => [newContact, ...prev.filter((c) => c.id !== targetContactId)]);
@@ -2767,7 +2768,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
               if (ctChanged) {
                 updatedCt.updatedAt = nowIso;
                 await safeSetDoc('contacts', targetContactId, updatedCt);
-                await CompanyRepository.saveContact(updatedCt);
+                await CompanyRepository.saveContactLocalOnly(updatedCt);
 
                 if (setContacts) {
                   setContacts((prev) => prev.map((c) => (c.id === targetContactId ? updatedCt : c)));
@@ -2812,7 +2813,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
                   updatedAt: nowIso
                 };
                 await safeSetDoc('contacts', resolvedContactId, updatedCt);
-                await CompanyRepository.saveContact(updatedCt);
+                await CompanyRepository.saveContactLocalOnly(updatedCt);
                 if (setContacts) {
                   setContacts((prev) => prev.map((c) => (c.id === resolvedContactId ? updatedCt : c)));
                 }
@@ -2837,7 +2838,7 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
                   updatedAt: nowIso
                 };
                 await safeSetDoc('companies', resolvedCompanyId, updatedComp);
-                await CompanyRepository.saveCompany(updatedComp);
+                await CompanyRepository.saveCompanyLocalOnly(updatedComp);
                 if (setCompanies) {
                   setCompanies((prev) => prev.map((c) => (c.id === resolvedCompanyId ? updatedComp : c)));
                 }
@@ -3839,37 +3840,53 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
               <>
             {/* Target Link Mode Toggle */}
             {!companyId && (
-              <div className="bg-slate-100 p-1 rounded-xl border border-slate-200/80">
-                <div className="grid grid-cols-2 gap-1">
+              <div className="space-y-2">
+                <div className="bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkMode('crm');
+                        setValidationError(null);
+                      }}
+                      className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                        linkMode === 'crm'
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5" />
+                      <span>Existing CRM Profile</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkMode('unsaved');
+                        setValidationError(null);
+                      }}
+                      className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                        linkMode === 'unsaved'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                      }`}
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>Express Lead Entry (Auto-CRM)</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => {
-                      setLinkMode('crm');
-                      setValidationError(null);
+                      setIsComboboxOpen(false);
+                      setShowScanCompanyModal(true);
                     }}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      linkMode === 'crm'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                    }`}
+                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    title="Scan business card, UAE trade license, or email signature to register and select company"
                   >
-                    <Building2 className="w-3.5 h-3.5" />
-                    <span>Existing CRM Profile</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLinkMode('unsaved');
-                      setValidationError(null);
-                    }}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      linkMode === 'unsaved'
-                        ? 'bg-amber-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                    }`}
-                  >
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>Express Lead Entry (Auto-CRM)</span>
+                    <ScanLine className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Scan Card / License</span>
                   </button>
                 </div>
               </div>
@@ -5963,6 +5980,61 @@ export const QuickActivityDrawer: React.FC<QuickActivityDrawerProps> = ({
         title="Discard unsaved activity?"
         message="You have unsaved notes or details in this activity log. Closing now will discard them."
       />
+
+      {showScanCompanyModal && (
+        <ScanCompanyModal
+          isOpen={showScanCompanyModal}
+          onClose={() => setShowScanCompanyModal(false)}
+          workspaceId={activeWorkspaceId || activeWorkspace?.id || 'ws_default'}
+          companies={companies}
+          contacts={contacts}
+          industryOptions={industryTypes
+            .map((opt: any) => (typeof opt === 'string' ? opt : opt?.name))
+            .filter(Boolean)}
+          triggerToast={(msg, type) => triggerToast?.(msg, type === 'warning' ? 'info' : type)}
+          onComplete={({ company, contacts: addedContacts }) => {
+            if (setCompanies) {
+              setCompanies((prev) =>
+                prev.some((c) => c.id === company.id)
+                  ? prev.map((c) => (c.id === company.id ? company : c))
+                  : [company, ...prev]
+              );
+            }
+            if (onUpdateCompany) {
+              onUpdateCompany(company);
+            }
+            if (addedContacts.length > 0) {
+              if (setContacts) {
+                setContacts((prev) => {
+                  const existingIds = new Set(prev.map((c) => c.id));
+                  const next = [...prev];
+                  for (const ct of addedContacts) {
+                    if (ct.id && existingIds.has(ct.id)) {
+                      const idx = next.findIndex((x) => x.id === ct.id);
+                      if (idx >= 0) next[idx] = ct;
+                    } else {
+                      next.unshift(ct);
+                      if (ct.id) existingIds.add(ct.id);
+                    }
+                  }
+                  return next;
+                });
+              }
+              if (onUpdateContact) {
+                addedContacts.forEach((ct) => onUpdateContact(ct));
+              }
+            }
+            setLinkMode('crm');
+            const chosenContact =
+              addedContacts.find((c) => c.is_primary) ||
+              addedContacts[0] ||
+              contacts.find((ct) => !ct.is_deleted && ct.company_id === company.id && ct.is_primary) ||
+              contacts.find((ct) => !ct.is_deleted && ct.company_id === company.id);
+            handleSelectCompany(company, chosenContact);
+            setShowScanCompanyModal(false);
+          }}
+        />
+      )}
     </AnimatePresence>
   );
 };

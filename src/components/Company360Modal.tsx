@@ -1241,7 +1241,7 @@ export default function Company360Modal({
                 <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
                   <div className="text-[10px] font-bold uppercase text-slate-400">TRN / Tax ID</div>
                   <div className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
-                    {company.trn || (company as any).tax_registration_number || 'Not Set'}
+                    {company.trn || company.tax_registration_no || (company as any).tax_registration_number || 'Not Set'}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
@@ -1275,6 +1275,28 @@ export default function Company360Modal({
                   </div>
                 </div>
               </div>
+              {(company.trade_license_no || company.trade_license_expiry || company.trade_license_authority) && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Trade License No.</div>
+                    <div className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                      {company.trade_license_no || 'Not Recorded'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">License Expiry</div>
+                    <div className="font-mono font-semibold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                      {company.trade_license_expiry || 'Not Recorded'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Licensing Authority</div>
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                      {company.trade_license_authority || 'Not Recorded'}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 3. LINKED SUPPLIER POs & SUPPLIER BILLS SIDE-BY-SIDE */}

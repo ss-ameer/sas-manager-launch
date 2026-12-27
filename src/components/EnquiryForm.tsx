@@ -57,6 +57,7 @@ import { resolveLineItemSectionLabel } from '../utils/quotationEngine';
 import { ImageLightboxModal } from './common/ImageLightboxModal';
 import { DiscardChangesModal } from './common/DiscardChangesModal';
 import { ConfirmActionModal } from './common/ConfirmActionModal';
+import ScanCompanyModal from './companies/ScanCompanyModal';
 import {
   FileText,
   Building,
@@ -111,7 +112,8 @@ import {
   Building2,
   Compass,
   TrendingUp,
-  GitBranch
+  GitBranch,
+  ScanLine
 } from 'lucide-react';
 import SaveToCatalogModal, {
   parseLineItemTitleAndSpec,
@@ -914,6 +916,7 @@ export default function EnquiryForm({
   activeWorkspace,
   allowUserSalespersonSelection = false
 }: EnquiryFormProps) {
+  const [showScanCompanyModal, setShowScanCompanyModal] = useState(false);
   const fallbackSources = ['Email', 'Phone', 'WhatsApp', 'Meeting', 'Verbal'];
   const fallbackCategories = [
     'FRP Tanks',
@@ -7451,6 +7454,19 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                         <Plus className="w-2.5 h-2.5" />
                         <span>New</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompanyMenuOpen(false);
+                          setShowCompanyList(false);
+                          setShowScanCompanyModal(true);
+                        }}
+                        className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                        title="Scan business card, UAE trade license, or TRN certificate"
+                      >
+                        <ScanLine className="w-2.5 h-2.5" />
+                        <span>Scan Card / License</span>
+                      </button>
                     </div>
                   </div>
                   <div className="flex gap-2 items-center min-w-0">
@@ -13072,6 +13088,65 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         onCancel={() => handleResolveConfirmation(false)}
         onConfirm={() => handleResolveConfirmation(true)}
       />
+
+      {showScanCompanyModal && (
+        <ScanCompanyModal
+          isOpen={showScanCompanyModal}
+          onClose={() => setShowScanCompanyModal(false)}
+          workspaceId={activeWorkspace?.id || 'ws_default'}
+          companies={companies}
+          contacts={contacts}
+          triggerToast={(msg, type) => triggerToast?.(msg, type === 'warning' ? 'info' : type)}
+          onComplete={({ company, contacts: addedContacts }) => {
+            if (setCompanies) {
+              setCompanies((prev) =>
+                prev.some((c) => c.id === company.id)
+                  ? prev.map((c) => (c.id === company.id ? company : c))
+                  : [company, ...prev]
+              );
+            }
+            if (setContacts && addedContacts.length > 0) {
+              setContacts((prev) => {
+                const existingIds = new Set(prev.map((c) => c.id));
+                const next = [...prev];
+                for (const ct of addedContacts) {
+                  if (ct.id && existingIds.has(ct.id)) {
+                    const idx = next.findIndex((x) => x.id === ct.id);
+                    if (idx >= 0) next[idx] = ct;
+                  } else {
+                    next.unshift(ct);
+                    if (ct.id) existingIds.add(ct.id);
+                  }
+                }
+                return next;
+              });
+            }
+            if (company.id) {
+              setCompanyId(company.id);
+            }
+            setCompanySearch(company.display_name || company.canonical_name || '');
+            if (company.country) {
+              setCountry(company.country);
+            }
+            if (company.city) {
+              setProjectLocation(company.city);
+            }
+            setShowCompanyList(false);
+            setUnregisteredEntities(null);
+
+            const chosenContact =
+              addedContacts.find((c) => c.is_primary) ||
+              addedContacts[0] ||
+              contacts.find((ct) => !ct.is_deleted && ct.company_id === company.id && ct.is_primary) ||
+              contacts.find((ct) => !ct.is_deleted && ct.company_id === company.id);
+            if (chosenContact?.id) {
+              setContactId(chosenContact.id);
+            }
+
+            setShowScanCompanyModal(false);
+          }}
+        />
+      )}
 
     </div>
   );

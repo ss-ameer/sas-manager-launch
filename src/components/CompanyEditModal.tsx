@@ -137,8 +137,11 @@ export default function CompanyEditModal({
   const [pendingBypass, setPendingBypass] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Vendor Procurement & Beneficiary Bank State
+  // Vendor Procurement, Compliance & Beneficiary Bank State
   const [taxRegistrationNo, setTaxRegistrationNo] = useState('');
+  const [tradeLicenseNo, setTradeLicenseNo] = useState('');
+  const [tradeLicenseExpiry, setTradeLicenseExpiry] = useState('');
+  const [tradeLicenseAuthority, setTradeLicenseAuthority] = useState('');
   const [defaultCurrency, setDefaultCurrency] = useState('');
   const [defaultPaymentTerms, setDefaultPaymentTerms] = useState('');
   const [defaultIncoterms, setDefaultIncoterms] = useState<'Ex-Works' | 'FOB' | 'CIF' | 'DDP' | 'DAP'>('Ex-Works');
@@ -252,7 +255,10 @@ export default function CompanyEditModal({
         setCompanyLinks([{ id: generateId(), label: 'Website', url: '' }]);
       }
 
-      setTaxRegistrationNo(targetCompany.tax_registration_no || '');
+      setTaxRegistrationNo(targetCompany.trn || targetCompany.tax_registration_no || '');
+      setTradeLicenseNo(targetCompany.trade_license_no || '');
+      setTradeLicenseExpiry(targetCompany.trade_license_expiry || '');
+      setTradeLicenseAuthority(targetCompany.trade_license_authority || '');
       setDefaultCurrency(targetCompany.default_currency || '');
       setDefaultPaymentTerms(targetCompany.default_payment_terms || '');
       setDefaultIncoterms(targetCompany.default_incoterms || 'Ex-Works');
@@ -264,7 +270,11 @@ export default function CompanyEditModal({
       setShowVendorBankSection(
         Boolean(
           (targetCompany.relationship || '').toLowerCase().includes('vendor') ||
+            targetCompany.trn ||
             targetCompany.tax_registration_no ||
+            targetCompany.trade_license_no ||
+            targetCompany.trade_license_expiry ||
+            targetCompany.trade_license_authority ||
             targetCompany.default_currency ||
             targetCompany.default_payment_terms ||
             targetCompany.vendor_bank_details?.iban ||
@@ -308,6 +318,9 @@ export default function CompanyEditModal({
       setRestrictedLines({});
       setIsInternalCompany(false);
       setTaxRegistrationNo('');
+      setTradeLicenseNo('');
+      setTradeLicenseExpiry('');
+      setTradeLicenseAuthority('');
       setDefaultCurrency('');
       setDefaultPaymentTerms('');
       setDefaultIncoterms('Ex-Works');
@@ -444,7 +457,11 @@ export default function CompanyEditModal({
       relationship,
       relationship_type: relationship,
       name: displayName,
+      trn: taxRegistrationNo.trim() || undefined,
       tax_registration_no: taxRegistrationNo.trim() || undefined,
+      trade_license_no: tradeLicenseNo.trim() || undefined,
+      trade_license_expiry: tradeLicenseExpiry.trim() || undefined,
+      trade_license_authority: tradeLicenseAuthority.trim() || undefined,
       default_currency: defaultCurrency.trim() || undefined,
       default_payment_terms: defaultPaymentTerms.trim() || undefined,
       default_incoterms: defaultIncoterms || undefined,
@@ -479,7 +496,7 @@ export default function CompanyEditModal({
           ...rawCompany,
           restricted_lines: restrictedLines
         });
-        await CompanyRepository.updateCompany(targetCompany.id, updatedComp);
+        await CompanyRepository.updateCompanyLocalOnly(targetCompany.id, updatedComp);
         if (user) {
           await recordAuditLog({
             document_id: targetCompany.id,
@@ -516,7 +533,7 @@ export default function CompanyEditModal({
         const res = await safeAddDoc('companies', rawCompany);
         const newId = res?.id || 'comp_' + Date.now();
         const newComp: Company = { id: newId, ...rawCompany };
-        await CompanyRepository.saveCompany(newComp);
+        await CompanyRepository.saveCompanyLocalOnly(newComp);
         if (user) {
           await recordAuditLog({
             document_id: newId,
@@ -1054,7 +1071,7 @@ export default function CompanyEditModal({
                     : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                <span>{showVendorBankSection ? '−' : '+'} Tax TRN, Commercial Terms &amp; Vendor Bank</span>
+                <span>{showVendorBankSection ? '−' : '+'} Tax TRN, Trade License &amp; Commercial Terms</span>
               </button>
 
               <button
@@ -1147,8 +1164,8 @@ export default function CompanyEditModal({
               <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4 animate-in fade-in duration-150">
                 <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
                   <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">Commercial Terms &amp; Vendor Banking</h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">TRN/VAT registration, settlement terms, incoterms, and beneficiary banking credentials.</p>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">Tax TRN, Trade License &amp; Vendor Banking</h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">TRN/VAT registration, UAE Trade License details, settlement terms, incoterms, and beneficiary banking credentials.</p>
                   </div>
                 </div>
 
@@ -1203,6 +1220,44 @@ export default function CompanyEditModal({
                         value={defaultPaymentTerms}
                         onChange={(e) => setDefaultPaymentTerms(e.target.value)}
                         placeholder="e.g. 30 Days PDC / Net 30"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                        Trade License No.
+                      </label>
+                      <input
+                        type="text"
+                        value={tradeLicenseNo}
+                        onChange={(e) => setTradeLicenseNo(e.target.value)}
+                        placeholder="e.g. CN-1234567 / 890123"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                        License Expiry
+                      </label>
+                      <input
+                        type="date"
+                        value={tradeLicenseExpiry}
+                        onChange={(e) => setTradeLicenseExpiry(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-bold uppercase text-slate-600 dark:text-slate-400 mb-1">
+                        Licensing Authority
+                      </label>
+                      <input
+                        type="text"
+                        value={tradeLicenseAuthority}
+                        onChange={(e) => setTradeLicenseAuthority(e.target.value)}
+                        placeholder="e.g. Dubai DED / Sharjah SEDD / JAFZA"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
                       />
                     </div>
