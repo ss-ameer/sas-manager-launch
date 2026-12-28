@@ -4,19 +4,7 @@ import { X, Plus, Check, Building, Layers, Globe, Shield, Edit3, Trash2, Key, Do
 import { safeAddDoc, safeUpdateDoc, safeGetDocs, safeGetDoc, safeDeleteDoc, safeSetDoc, db } from '../firebase';
 import { where, writeBatch, doc } from 'firebase/firestore';
 import { exportWorkspaceData, importWorkspaceData } from '../services/SyncEngine';
-
-function downloadJsonFile(filename: string, data: any) {
-  const jsonStr = JSON.stringify(data, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
+import { downloadJsonFile } from '../utils/download';
 
 interface WorkspaceManagerModalProps {
   isOpen: boolean;

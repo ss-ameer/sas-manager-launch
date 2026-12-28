@@ -94,6 +94,8 @@ import { findDuplicateCompany, findDuplicateContact } from '../utils/fuzzyMatch'
 import { PageHeader, PageBody, CardPanel, KpiStatCard } from './layout/UiContainer';
 import CompanyExportModal from './CompanyExportModal';
 import ScanCompanyModal from './companies/ScanCompanyModal';
+import { serializeCsv } from '../utils/csvExport';
+import { downloadCsvFile } from '../utils/download';
 
 
 const CreatableCombobox = ({ value, onChange, onCreateOption, options, placeholder, className }: any) => {
@@ -601,60 +603,7 @@ export default function CompanyModal({
     return filteredPhones.slice(start, start + pageSize);
   }, [filteredPhones, currentPage, pageSize]);
 
-  // Export functions
-  const handleExportDirectoryCSV = () => {
-    let headers: string[] = [];
-    let rows: string[][] = [];
-    let filename = 'Directory_Export.csv';
-
-    if (viewMode === 'companies') {
-      filename = 'Companies_Registry.csv';
-      headers = ['Canonical Name', 'Legal Suffix', 'Display Name', 'City', 'Country', 'General Phone', 'General Email', 'Aliases'];
-      rows = (companies || []).map((c) => [
-        `"${c.canonical_name || ''}"`,
-        `"${c.legal_suffix || ''}"`,
-        `"${c.display_name || ''}"`,
-        `"${c.city || ''}"`,
-        `"${c.country || ''}"`,
-        `"${c.general_phone || ''}"`,
-        `"${c.general_email || ''}"`,
-        `"${(c.aliases || []).join('; ')}"`
-      ]);
-    } else if (viewMode === 'contacts') {
-      filename = 'People_Contacts_Directory.csv';
-      headers = ['Contact Name', 'Primary', 'Designation', 'Company Name', 'Mobile', 'Landline', 'Email'];
-      rows = filteredContacts.map((ct) => [
-        `"${ct.full_name || ''}"`,
-        `"${ct.is_primary ? 'Yes' : 'No'}"`,
-        `"${ct.designation || ''}"`,
-        `"${ct.companyName || ''}"`,
-        `"${ct.mobile || ''}"`,
-        `"${ct.landline || ''}"`,
-        `"${ct.email || ''}"`
-      ]);
-    } else {
-      filename = 'Telecom_Phone_Directory.csv';
-      headers = ['Phone Number', 'Type', 'Entity Name', 'Details / Company', 'Location', 'DNC Status'];
-      rows = filteredPhones.map((p) => [
-        `"${p.number || ''}"`,
-        `"${p.type || ''}"`,
-        `"${p.entityName || ''}"`,
-        `"${p.subText || ''}"`,
-        `"${p.location || ''}"`,
-        `"${p.isDnc ? 'DNC' : 'Active'}"`
-      ]);
-    }
-
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  // Note: handleExportDirectoryCSV is defined below filteredCompanies so Companies mode respects active filters.
 
   const handlePrintDirectoryPDF = () => {
     const printWindow = window.open('', '_blank');
@@ -1519,8 +1468,13 @@ export default function CompanyModal({
   };
 
   const handleBulkExportContacts = () => {
-    if (selectedContactIds.length === 0) return;
     const selectedList = filteredContacts.filter((c) => c.id && selectedContactIds.includes(c.id));
+    if (selectedList.length === 0) {
+      const msg = 'No selected contacts available to export.';
+      if (triggerToast) triggerToast(msg, 'info');
+      else setLocalToast({ text: msg, type: 'info' });
+      return;
+    }
     const headers = ['Contact Name', 'Designation', 'Company Name', 'Mobile', 'Email', 'Is Primary', 'DNC Status'];
     const rows = selectedList.map((ct) => [
       ct.full_name || '',
@@ -1531,14 +1485,11 @@ export default function CompanyModal({
       ct.is_primary ? 'Yes' : 'No',
       ct.is_dnc ? 'Yes' : 'No'
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.map(val => `"${(val || '').replace(/"/g, '""')}"`).join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `OmniContacts_Export_${selectedList.length}_Records.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const csvContent = serializeCsv(headers, rows);
+    downloadCsvFile(`OmniContacts_Export_${selectedList.length}_Records.csv`, csvContent);
+    const okMsg = `Exported ${selectedList.length} contact${selectedList.length === 1 ? '' : 's'} to CSV.`;
+    if (triggerToast) triggerToast(okMsg, 'success');
+    else setLocalToast({ text: okMsg, type: 'success' });
   };
 
   const handleExecuteBulkReassign = async () => {
@@ -1950,6 +1901,100 @@ export default function CompanyModal({
   const totalActiveCompanies = useMemo(() => {
     return (companies || []).filter((c) => !c.is_deleted).length;
   }, [companies]);
+
+  const handleExportDirectoryCSV = () => {
+    const notify = (msg: string, type: 'success' | 'info' | 'error') => {
+      if (triggerToast) triggerToast(msg, type);
+      else setLocalToast({ text: msg, type });
+    };
+
+    let headers: string[] = [];
+    let rows: unknown[][] = [];
+    let filename = 'Directory_Export.csv';
+    let entityLabel = 'records';
+
+    if (viewMode === 'companies') {
+      if (filteredCompanies.length === 0) {
+        notify('No matching companies to export.', 'info');
+        return;
+      }
+      filename = 'Companies_Registry.csv';
+      entityLabel = filteredCompanies.length === 1 ? 'company' : 'companies';
+      headers = [
+        'Canonical Name',
+        'Legal Suffix',
+        'Display Name',
+        'TRN',
+        'Trade License No',
+        'Trade License Expiry',
+        'Trade License Authority',
+        'Industry Type',
+        'Website',
+        'Relationship',
+        'Temperature',
+        'City',
+        'Country',
+        'General Phone',
+        'General Email',
+        'Aliases'
+      ];
+      rows = filteredCompanies.map((c) => [
+        c.canonical_name || '',
+        c.legal_suffix || '',
+        c.display_name || '',
+        c.trn || c.tax_registration_no || '',
+        c.trade_license_no || '',
+        c.trade_license_expiry || '',
+        c.trade_license_authority || '',
+        c.industry_type || c.business_type_raw || c.industry || '',
+        c.website || '',
+        c.relationship || c.relationship_type || '',
+        c.temperature || '',
+        c.city || '',
+        c.country || '',
+        c.general_phone || c.phone || getCompanyPhones(c)[0]?.value || '',
+        c.general_email || c.email || getCompanyEmails(c)[0]?.value || '',
+        (c.aliases || []).join('; ')
+      ]);
+    } else if (viewMode === 'contacts') {
+      if (filteredContacts.length === 0) {
+        notify('No matching contacts to export.', 'info');
+        return;
+      }
+      filename = 'People_Contacts_Directory.csv';
+      entityLabel = filteredContacts.length === 1 ? 'contact' : 'contacts';
+      headers = ['Contact Name', 'Primary', 'Designation', 'Company Name', 'Mobile', 'Landline', 'Email'];
+      rows = filteredContacts.map((ct) => [
+        ct.full_name || '',
+        ct.is_primary ? 'Yes' : 'No',
+        ct.designation || '',
+        ct.companyName || '',
+        ct.mobile || '',
+        ct.landline || '',
+        ct.email || ''
+      ]);
+    } else {
+      if (filteredPhones.length === 0) {
+        notify('No matching phone numbers to export.', 'info');
+        return;
+      }
+      filename = 'Telecom_Phone_Directory.csv';
+      entityLabel = filteredPhones.length === 1 ? 'phone number' : 'phone numbers';
+      headers = ['Phone Number', 'Type', 'Entity Name', 'Details / Company', 'Location', 'DNC Status'];
+      rows = filteredPhones.map((p) => [
+        p.number || '',
+        p.type || '',
+        p.entityName || '',
+        p.subText || '',
+        p.location || '',
+        p.isDnc ? 'DNC' : 'Active'
+      ]);
+    }
+
+    const csvContent = serializeCsv(headers, rows);
+    downloadCsvFile(filename, csvContent);
+    notify(`Exported ${rows.length} ${entityLabel} to CSV.`, 'success');
+  };
 
   const handleClearCompanyFilters = () => {
     setSearchQuery('');
@@ -4143,6 +4188,15 @@ export default function CompanyModal({
           companies={companies}
           contacts={contacts}
           activeWorkspace={activeWorkspace}
+          triggerToast={(msg, type) => {
+            const mappedType: 'success' | 'info' | 'error' =
+              type === 'error' ? 'error' : type === 'success' ? 'success' : 'info';
+            if (triggerToast) {
+              triggerToast(msg, mappedType);
+            } else {
+              setLocalToast({ text: msg, type: mappedType });
+            }
+          }}
         />
       )}
 

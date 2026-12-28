@@ -8,6 +8,8 @@ import { canManageWorkspace, isAdmin } from '../utils/permissions';
 import { safeUpdateDoc, safeAddDoc } from '../firebase';
 import { PageHeader, PageBody, CardPanel, KpiStatCard } from './layout/UiContainer';
 import HoverScrollText from './common/HoverScrollText';
+import { serializeCsv } from '../utils/csvExport';
+import { downloadCsvFile } from '../utils/download';
 import {
   Briefcase,
   Search,
@@ -798,11 +800,7 @@ export default function ProjectRegistry({
 
   const handleExportCsv = () => {
     if (!filteredProjects || filteredProjects.length === 0) {
-      if (triggerToast) {
-        triggerToast('No projects to export.', 'info');
-      } else {
-        alert('No projects to export.');
-      }
+      triggerToast?.('No projects to export.', 'info');
       return;
     }
 
@@ -816,37 +814,21 @@ export default function ProjectRegistry({
       'Created Date'
     ];
 
-    const escapeCsv = (val: any) => {
-      if (val === undefined || val === null) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
-    };
-
     const rows = filteredProjects.map((p) => [
-      escapeCsv(p.project_number),
-      escapeCsv(p.client_name),
-      escapeCsv(p.title),
-      escapeCsv(p.project_type),
-      escapeCsv(Number(p.contract_value || 0).toFixed(2)),
-      escapeCsv(p.status),
-      escapeCsv(p.created_at ? new Date(p.created_at).toLocaleDateString() : '')
+      p.project_number || '',
+      p.client_name || '',
+      p.title || '',
+      p.project_type || '',
+      Number(p.contract_value || 0).toFixed(2),
+      p.status || '',
+      p.created_at ? new Date(p.created_at).toLocaleDateString() : ''
     ]);
 
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
+    const csvContent = serializeCsv(headers, rows);
     const dateStr = new Date().toISOString().split('T')[0];
-    link.href = url;
-    link.setAttribute('download', `projects-registry-${dateStr}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadCsvFile(`projects-registry-${dateStr}.csv`, csvContent);
 
-    if (triggerToast) {
-      triggerToast(`Exported ${filteredProjects.length} project(s) to CSV.`, 'success');
-    }
+    triggerToast?.(`Exported ${filteredProjects.length} project(s) to CSV.`, 'success');
   };
 
   const hasActiveFilter = Boolean(searchTerm.trim() || statusFilter !== 'All');

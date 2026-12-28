@@ -1,18 +1,15 @@
-import { Company, Contact } from '../types';
+import { Company, Contact, getCompanyPhones, getCompanyEmails, getContactPhones, getContactEmails } from '../types';
 import { getReferenceId } from './refId';
 import { getParentIndustry } from './taxonomy';
+import { sanitizeCsvCell, serializeCsv, sanitizeFilenamePart } from './csvExport';
+import { downloadCsvFile } from './download';
 
 /**
  * Escapes a cell value for standard CSV formatting.
- * Encapsulates in double quotes and doubles any internal quotes.
+ * Delegates to canonical `sanitizeCsvCell`.
  */
-export function escapeCsvCell(val: any): string {
-  if (val === null || val === undefined) return '""';
-  let str = String(val).trim();
-  if (/^[=+\-@]/.test(str)) {
-    str = `'${str}`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
+export function escapeCsvCell(val: unknown): string {
+  return sanitizeCsvCell(val);
 }
 
 /**
@@ -39,8 +36,8 @@ export function exportCompaniesToCSV({
   companies: Company[];
   contacts?: Contact[];
   filterLabel?: string;
-}): void {
-  if (!companies || companies.length === 0) return;
+}): boolean {
+  if (!companies || companies.length === 0) return false;
 
   const headers = [
     'Ref ID',
@@ -50,75 +47,85 @@ export function exportCompaniesToCSV({
     'Child Sub-Type',
     'Status',
     'Temperature',
+    'UAE TRN',
+    'Trade License No',
+    'Trade License Expiry',
+    'Trade License Authority',
     'City',
     'Address',
     'Phone',
+    'Company Email',
     'Website',
     'Primary Contact Name',
     'Primary Contact Designation',
-    'Primary Contact Phone'
+    'Primary Contact Phone',
+    'Primary Contact Email'
   ];
 
-  const rows = companies.map((c) => {
+  const rows: unknown[][] = companies.map((c) => {
     const refId = getReferenceId('CMP', c, companies);
     const entityType = c.isInternalCompany ? 'Our Company / Internal' : 'Client / External';
     const parentObj = getParentIndustry(c.industry_parent);
     const parentLabel = parentObj ? `${parentObj.icon} ${parentObj.label}` : (c.industry_parent || 'Unspecified');
     const childSubType = c.business_type_raw || c.industry || c.industry_type || 'Unspecified';
-    const status = c.relationship || 'Prospect';
+    const status = c.relationship || c.relationship_type || 'Prospect';
     const temperature = c.temperature || 'Warm';
+    const trn = c.trn || c.tax_registration_no || '';
+    const tradeLicenseNo = c.trade_license_no || '';
+    const tradeLicenseExpiry = c.trade_license_expiry || '';
+    const tradeLicenseAuthority = c.trade_license_authority || '';
     const city = c.city || '';
-    const address = [c.city, c.country].filter(Boolean).join(', ');
-    
-    // Primary phone resolution
-    let phone = c.general_phone || '';
-    if (!phone && Array.isArray(c.phones) && c.phones.length > 0) {
-      phone = c.phones[0]?.number || c.phones[0]?.phone || '';
-    }
+    const address = c.address || [c.city, c.country].filter(Boolean).join(', ');
 
+    // Primary company phone & email resolution
+    const phone = c.general_phone || c.phone || getCompanyPhones(c)[0]?.value || '';
+    const companyEmail = c.general_email || c.email || getCompanyEmails(c)[0]?.value || '';
     const website = c.website || '';
+
     const primaryContact = getPrimaryContactForCompany(c.id, contacts);
     const contactName = primaryContact?.full_name || '';
     const contactDesignation = primaryContact?.designation || '';
-    const contactPhone = primaryContact?.mobile || primaryContact?.landline || '';
+    const contactPhone =
+      primaryContact?.mobile ||
+      primaryContact?.landline ||
+      getContactPhones(primaryContact)[0]?.value ||
+      '';
+    const contactEmail =
+      primaryContact?.email ||
+      getContactEmails(primaryContact)[0]?.value ||
+      '';
 
     return [
-      escapeCsvCell(refId),
-      escapeCsvCell(c.display_name || c.canonical_name),
-      escapeCsvCell(entityType),
-      escapeCsvCell(parentLabel),
-      escapeCsvCell(childSubType),
-      escapeCsvCell(status),
-      escapeCsvCell(temperature),
-      escapeCsvCell(city),
-      escapeCsvCell(address),
-      escapeCsvCell(phone),
-      escapeCsvCell(website),
-      escapeCsvCell(contactName),
-      escapeCsvCell(contactDesignation),
-      escapeCsvCell(contactPhone)
-    ].join(',');
+      refId,
+      c.display_name || c.canonical_name,
+      entityType,
+      parentLabel,
+      childSubType,
+      status,
+      temperature,
+      trn,
+      tradeLicenseNo,
+      tradeLicenseExpiry,
+      tradeLicenseAuthority,
+      city,
+      address,
+      phone,
+      companyEmail,
+      website,
+      contactName,
+      contactDesignation,
+      contactPhone,
+      contactEmail
+    ];
   });
 
-  const csvBody = [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
-  // CRITICAL: Prepend UTF-8 BOM (\uFEFF) so Excel correctly renders emojis and international characters
-  const csvWithBom = '\uFEFF' + csvBody;
+  const csvWithBom = serializeCsv(headers, rows);
 
   // Sanitize filename
-  const cleanFilter = filterLabel
-    .replace(/[^\w\s-]/g, '')
-    .trim()
-    .replace(/\s+/g, '_') || 'All';
+  const cleanFilter = sanitizeFilenamePart(filterLabel, 'All', 50);
   const today = new Date().toISOString().split('T')[0];
   const filename = `Company_Directory_${cleanFilter}_${today}.csv`;
 
-  const blob = new Blob([csvWithBom], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  downloadCsvFile(filename, csvWithBom);
+  return true;
 }

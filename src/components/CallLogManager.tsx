@@ -6636,6 +6636,7 @@ export default function CallLogManager({
         activeWorkspace={activeWorkspace}
         callStatuses={callStatuses}
         callOutcomes={callOutcomes}
+        triggerToast={triggerToast}
         salespersons={Array.from(
           new Set(
             workspaceCallLogs

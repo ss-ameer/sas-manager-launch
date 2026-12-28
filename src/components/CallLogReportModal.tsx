@@ -1,7 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { CallLogEntry, Workspace, Salesperson, DropdownOption } from '../types';
 import { SYSTEM_CALL_STATUSES, SYSTEM_CALL_OUTCOMES } from '../utils/defaults';
 import { isSuccessStatus } from '../utils/activityLogic';
+import { serializeCsv, sanitizeFilenamePart } from '../utils/csvExport';
+import { downloadCsvFile } from '../utils/download';
 import {
   FileText,
   Printer,
@@ -26,6 +28,7 @@ interface CallLogReportModalProps {
   salespersons: Salesperson[];
   callStatuses?: DropdownOption[];
   callOutcomes?: DropdownOption[];
+  triggerToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export default function CallLogReportModal({
@@ -35,9 +38,25 @@ export default function CallLogReportModal({
   activeWorkspace,
   salespersons,
   callStatuses = [],
-  callOutcomes = []
+  callOutcomes = [],
+  triggerToast
 }: CallLogReportModalProps) {
   const [reportPeriod, setReportPeriod] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
+  const [exportNotice, setExportNotice] = useState<{ text: string; type: 'info' | 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (!exportNotice) return;
+    const t = setTimeout(() => setExportNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [exportNotice]);
+
+  const notify = (text: string, type: 'info' | 'success' | 'error' = 'info') => {
+    if (triggerToast) {
+      triggerToast(text, type);
+    } else {
+      setExportNotice({ text, type });
+    }
+  };
 
   const getLocalDateStr = (d: Date = new Date()) => {
     const year = d.getFullYear();
@@ -319,6 +338,11 @@ export default function CallLogReportModal({
 
   // Generate CSV Data and Download
   const handleExportCSV = () => {
+    if (sortedFilteredLogs.length === 0) {
+      notify('No activity records match the selected filters to export.', 'info');
+      return;
+    }
+
     const headers = [
       'Date',
       'Interaction Channel / Mode',
@@ -377,30 +401,26 @@ export default function CallLogReportModal({
       }
 
       return [
-        `"${dateFormatted}"`,
-        `"${channelLabel}"`,
-        `"${l.status || ''}"`,
-        `"${l.outcome || ''}"`,
-        `"${companyDisplayName.replace(/"/g, '""')}"`,
-        `"${contactDisplayName.replace(/"/g, '""')}"`,
-        `"${contactInfo}"`,
-        `"${l.geography || ''}"`,
-        `"${loggedByName}"`,
-        `"${followupDateFormatted}"`,
-        `"${l.enquiry_quote_ref || ''}"`,
-        `"${notesCombined.replace(/"/g, '""').replace(/\n/g, ' ')}"`
+        dateFormatted,
+        channelLabel,
+        l.status || '',
+        l.outcome || '',
+        companyDisplayName,
+        contactDisplayName,
+        contactInfo,
+        l.geography || '',
+        loggedByName,
+        followupDateFormatted,
+        l.enquiry_quote_ref || '',
+        notesCombined
       ];
     });
 
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `Activity_Operations_Report_${effectiveStart}_to_${effectiveEnd}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const csvContent = serializeCsv(headers, rows);
+    const safeStart = sanitizeFilenamePart(effectiveStart, 'start', 20);
+    const safeEnd = sanitizeFilenamePart(effectiveEnd, 'end', 20);
+    downloadCsvFile(`Activity_Operations_Report_${safeStart}_to_${safeEnd}.csv`, csvContent);
+    notify(`Exported ${rows.length} activity ${rows.length === 1 ? 'record' : 'records'} to CSV.`, 'success');
   };
 
   // Printable Report Generation
@@ -996,6 +1016,22 @@ export default function CallLogReportModal({
             </div>
           </div>
         </div>
+
+        {/* Inline feedback fallback when no parent toast handler is passed */}
+        {exportNotice && (
+          <div
+            role="status"
+            className={`px-4 py-2 text-xs font-semibold border-t ${
+              exportNotice.type === 'error'
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : exportNotice.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}
+          >
+            {exportNotice.text}
+          </div>
+        )}
 
         {/* Modal Footer Controls */}
         <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">

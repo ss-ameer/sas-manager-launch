@@ -1,24 +1,14 @@
 import { Enquiry, Company, Contact, Salesperson } from '../types';
 import { BRAND_CONFIG } from '../config';
+import { sanitizeCsvCell, serializeCsv, sanitizeFilenamePart } from '../utils/csvExport';
+import { downloadCsvFile } from '../utils/download';
 
 /**
  * Escapes a cell value for RFC 4180 compliant CSV output.
- * Encapsulates in double quotes, doubles any internal quotes,
- * and neutralizes spreadsheet formula injection (=, +, -, @).
+ * Delegates to the canonical `sanitizeCsvCell` utility.
  */
 export function sanitizeCsvValue(val: unknown): string {
-  if (val === null || val === undefined) return '""';
-  
-  let str = String(val);
-  
-  // Guard against CSV formula injection in spreadsheet software (Excel, Calc)
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-
-  // Replace double quotes with doubled double quotes
-  const escaped = str.replace(/"/g, '""');
-  return `"${escaped}"`;
+  return sanitizeCsvCell(val);
 }
 
 export interface EnquiryExportOptions {
@@ -47,14 +37,11 @@ export interface EnquiryExportResult {
  */
 export function exportEnquiriesToCSV({
   enquiries,
-  totalAvailableCount,
   companies,
   contacts = [],
   salespersons = [],
   scope = 'filtered',
   mode = 'flattened',
-  filterLabels = [],
-  searchQuery,
   customFilename
 }: EnquiryExportOptions): EnquiryExportResult {
   if (!enquiries || enquiries.length === 0) {
@@ -108,6 +95,10 @@ export function exportEnquiriesToCSV({
         'Subject / Title',
         'Client Ref Code',
         'Item #',
+        'Part / Section',
+        'Option',
+        'SKU',
+        'Brand / Make',
         'Product Type',
         'Item Description',
         'Qty',
@@ -153,7 +144,7 @@ export function exportEnquiriesToCSV({
         'Attachments Count'
       ];
 
-  const rows: string[] = [];
+  const rows: unknown[][] = [];
   let totalValueAed = 0;
   let totalLineItemsCount = 0;
 
@@ -161,7 +152,7 @@ export function exportEnquiriesToCSV({
     totalValueAed += Number(e.value_aed) || 0;
     const company = e.company_id ? companyMap.get(e.company_id) : undefined;
     const compName = company?.display_name || company?.canonical_name || 'Unknown Account';
-    
+
     // Resolve contact details
     const contact = e.company_id ? primaryContactMap.get(e.company_id) : undefined;
     const contactName = contact?.full_name || e.concerned_person || '';
@@ -183,80 +174,86 @@ export function exportEnquiriesToCSV({
     if (isFlattened) {
       if (lineItems.length > 0) {
         lineItems.forEach((item, itemIdx) => {
-          const rowData = [
-            sanitizeCsvValue(e.sn ?? ''),
-            sanitizeCsvValue(e.quote_ref_no || ''),
-            sanitizeCsvValue(revisionText),
-            sanitizeCsvValue(e.enquiry_date || ''),
-            sanitizeCsvValue(e.projected_order_date || '—'),
-            sanitizeCsvValue(e.next_followup_date || '—'),
-            sanitizeCsvValue(compName),
-            sanitizeCsvValue(companyPhone),
-            sanitizeCsvValue(contactName),
-            sanitizeCsvValue(contactEmail),
-            sanitizeCsvValue(contactPhone),
-            sanitizeCsvValue(e.country || ''),
-            sanitizeCsvValue(e.project_location || ''),
-            sanitizeCsvValue(salesPersonName),
-            sanitizeCsvValue(e.status || ''),
-            sanitizeCsvValue(e.enquiry_source || ''),
-            sanitizeCsvValue(e.subject || ''),
-            sanitizeCsvValue(e.customer_reference_code || ''),
-            sanitizeCsvValue(itemIdx + 1),
-            sanitizeCsvValue(item.product_type || ''),
-            sanitizeCsvValue(item.description || ''),
-            sanitizeCsvValue(item.quantity ?? 0),
-            sanitizeCsvValue(item.unit || 'Nos'),
-            sanitizeCsvValue(item.unit_price ?? 0),
-            sanitizeCsvValue(item.total_price ?? 0),
-            sanitizeCsvValue(item.lead_time_note || '—'),
-            sanitizeCsvValue(e.value_aed ?? 0),
-            sanitizeCsvValue(e.currency || 'AED'),
-            sanitizeCsvValue(isLumpSum),
-            sanitizeCsvValue(e.invoice_po_no || '—'),
-            sanitizeCsvValue(e.payment_status || '—'),
-            sanitizeCsvValue(e.remarks || ''),
-            sanitizeCsvValue(attachmentsCount)
-          ];
-          rows.push(rowData.join(','));
+          rows.push([
+            e.sn ?? '',
+            e.quote_ref_no || '',
+            revisionText,
+            e.enquiry_date || '',
+            e.projected_order_date || '—',
+            e.next_followup_date || '—',
+            compName,
+            companyPhone,
+            contactName,
+            contactEmail,
+            contactPhone,
+            e.country || '',
+            e.project_location || '',
+            salesPersonName,
+            e.status || '',
+            e.enquiry_source || '',
+            e.subject || '',
+            e.customer_reference_code || '',
+            itemIdx + 1,
+            item.section || '',
+            item.option || item.item_option || item.option_designation || '',
+            item.sku || item.product_sku || '',
+            item.brand_make || '',
+            item.product_type || '',
+            item.description || '',
+            item.quantity ?? 0,
+            item.unit || 'Nos',
+            item.unit_price ?? 0,
+            item.total_price ?? 0,
+            item.lead_time_note || '—',
+            e.value_aed ?? 0,
+            e.currency || 'AED',
+            isLumpSum,
+            e.invoice_po_no || '—',
+            e.payment_status || '—',
+            e.remarks || '',
+            attachmentsCount
+          ]);
         });
       } else {
-        const rowData = [
-          sanitizeCsvValue(e.sn ?? ''),
-          sanitizeCsvValue(e.quote_ref_no || ''),
-          sanitizeCsvValue(revisionText),
-          sanitizeCsvValue(e.enquiry_date || ''),
-          sanitizeCsvValue(e.projected_order_date || '—'),
-          sanitizeCsvValue(e.next_followup_date || '—'),
-          sanitizeCsvValue(compName),
-          sanitizeCsvValue(companyPhone),
-          sanitizeCsvValue(contactName),
-          sanitizeCsvValue(contactEmail),
-          sanitizeCsvValue(contactPhone),
-          sanitizeCsvValue(e.country || ''),
-          sanitizeCsvValue(e.project_location || ''),
-          sanitizeCsvValue(salesPersonName),
-          sanitizeCsvValue(e.status || ''),
-          sanitizeCsvValue(e.enquiry_source || ''),
-          sanitizeCsvValue(e.subject || ''),
-          sanitizeCsvValue(e.customer_reference_code || ''),
-          sanitizeCsvValue(1),
-          sanitizeCsvValue('General Package'),
-          sanitizeCsvValue(e.subject || 'Package Scope'),
-          sanitizeCsvValue(1),
-          sanitizeCsvValue('Lot'),
-          sanitizeCsvValue(e.value_aed ?? 0),
-          sanitizeCsvValue(e.value_aed ?? 0),
-          sanitizeCsvValue('—'),
-          sanitizeCsvValue(e.value_aed ?? 0),
-          sanitizeCsvValue(e.currency || 'AED'),
-          sanitizeCsvValue(isLumpSum),
-          sanitizeCsvValue(e.invoice_po_no || '—'),
-          sanitizeCsvValue(e.payment_status || '—'),
-          sanitizeCsvValue(e.remarks || ''),
-          sanitizeCsvValue(attachmentsCount)
-        ];
-        rows.push(rowData.join(','));
+        rows.push([
+          e.sn ?? '',
+          e.quote_ref_no || '',
+          revisionText,
+          e.enquiry_date || '',
+          e.projected_order_date || '—',
+          e.next_followup_date || '—',
+          compName,
+          companyPhone,
+          contactName,
+          contactEmail,
+          contactPhone,
+          e.country || '',
+          e.project_location || '',
+          salesPersonName,
+          e.status || '',
+          e.enquiry_source || '',
+          e.subject || '',
+          e.customer_reference_code || '',
+          1,
+          '',
+          '',
+          '',
+          '',
+          'General Package',
+          e.subject || 'Package Scope',
+          1,
+          'Lot',
+          e.value_aed ?? 0,
+          e.value_aed ?? 0,
+          '—',
+          e.value_aed ?? 0,
+          e.currency || 'AED',
+          isLumpSum,
+          e.invoice_po_no || '—',
+          e.payment_status || '—',
+          e.remarks || '',
+          attachmentsCount
+        ]);
       }
     } else {
       // Summary mode (one line per enquiry)
@@ -264,63 +261,51 @@ export function exportEnquiriesToCSV({
         ? lineItems.map((li) => `${li.quantity}x ${li.description || li.product_type}`).join('; ')
         : (e.subject || 'Lump sum proposal');
 
-      const rowData = [
-        sanitizeCsvValue(e.sn ?? ''),
-        sanitizeCsvValue(e.quote_ref_no || ''),
-        sanitizeCsvValue(revisionText),
-        sanitizeCsvValue(e.enquiry_date || ''),
-        sanitizeCsvValue(e.projected_order_date || '—'),
-        sanitizeCsvValue(e.next_followup_date || '—'),
-        sanitizeCsvValue(compName),
-        sanitizeCsvValue(companyPhone),
-        sanitizeCsvValue(contactName),
-        sanitizeCsvValue(contactEmail),
-        sanitizeCsvValue(contactPhone),
-        sanitizeCsvValue(e.country || ''),
-        sanitizeCsvValue(e.project_location || ''),
-        sanitizeCsvValue(salesPersonName),
-        sanitizeCsvValue(e.status || ''),
-        sanitizeCsvValue(e.enquiry_source || ''),
-        sanitizeCsvValue(e.subject || ''),
-        sanitizeCsvValue(e.customer_reference_code || ''),
-        sanitizeCsvValue(lineItems.length),
-        sanitizeCsvValue(productsSummary),
-        sanitizeCsvValue(e.value_aed ?? 0),
-        sanitizeCsvValue(e.currency || 'AED'),
-        sanitizeCsvValue(isLumpSum),
-        sanitizeCsvValue(e.invoice_po_no || '—'),
-        sanitizeCsvValue(e.payment_status || '—'),
-        sanitizeCsvValue(e.remarks || ''),
-        sanitizeCsvValue(attachmentsCount)
-      ];
-      rows.push(rowData.join(','));
+      rows.push([
+        e.sn ?? '',
+        e.quote_ref_no || '',
+        revisionText,
+        e.enquiry_date || '',
+        e.projected_order_date || '—',
+        e.next_followup_date || '—',
+        compName,
+        companyPhone,
+        contactName,
+        contactEmail,
+        contactPhone,
+        e.country || '',
+        e.project_location || '',
+        salesPersonName,
+        e.status || '',
+        e.enquiry_source || '',
+        e.subject || '',
+        e.customer_reference_code || '',
+        lineItems.length,
+        productsSummary,
+        e.value_aed ?? 0,
+        e.currency || 'AED',
+        isLumpSum,
+        e.invoice_po_no || '—',
+        e.payment_status || '—',
+        e.remarks || '',
+        attachmentsCount
+      ]);
     }
   });
 
-  // Construct final CSV with UTF-8 BOM (\uFEFF)
-  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+  const csvContent = serializeCsv(headers, rows);
 
   // Generate clean filename
   const today = new Date().toISOString().split('T')[0];
-  const brand = BRAND_CONFIG.shortName.replace(/[^a-zA-Z0-9]/g, '');
+  const brand = sanitizeFilenamePart(BRAND_CONFIG.shortName, 'CRM', 30);
   const scopeSuffix = scope === 'filtered' ? 'Filtered' : 'All';
   const modeSuffix = isFlattened ? 'LineItems' : 'Summary';
-  const filename = customFilename || `${brand}_Enquiries_${scopeSuffix}_${modeSuffix}_${today}.csv`;
+  const defaultFilename = `${brand}_Enquiries_${scopeSuffix}_${modeSuffix}_${today}.csv`;
+  const filename = customFilename
+    ? `${sanitizeFilenamePart(customFilename.replace(/\.csv$/i, ''), 'Enquiries_Export', 100)}.csv`
+    : defaultFilename;
 
-  // Trigger browser download via Blob
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  
-  // Cleanup
-  setTimeout(() => {
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  }, 300);
+  downloadCsvFile(filename, csvContent);
 
   return {
     success: true,

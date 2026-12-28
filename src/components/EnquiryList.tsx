@@ -59,6 +59,12 @@ import { QuickClaimModal } from './QuickClaimModal';
 import { syncSequenceHighWaterMark } from '../services/enquirySequences';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import {
+  parseCsvRfc4180,
+  stripFormulaGuard,
+  detectDelimitedSeparator,
+  detectEnquiryImportColumns
+} from '../utils/csvExport';
+import {
   ESCAPE_PRIORITY_NESTED_MODAL,
   ESCAPE_PRIORITY_BLOCKING_DIALOG
 } from '../utils/escapeStack';
@@ -1909,41 +1915,20 @@ export default function EnquiryList({
     setShowExportModal(true);
   };
 
-  // Parsing pasted clipboard raw tab/comma CSV text
+  // Parsing pasted clipboard raw tab/comma CSV text (RFC 4180 + formula-guard round-trip)
   const handleParseImportText = () => {
     if (!importText.trim()) return;
-    const lines = importText.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (lines.length === 0) return;
 
-    const separator = importText.includes('\t') ? '\t' : ',';
-    const parsed: string[][] = [];
-
-    lines.forEach((line) => {
-      let parts: string[] = [];
-      if (separator === '\t') {
-        parts = line.split('\t').map((p) => p.replace(/^"|"$/g, '').trim());
-      } else {
-        parts = line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map((p) => p.replace(/^"|"$/g, '').trim());
-      }
-      parsed.push(parts);
-    });
+    const separator = detectDelimitedSeparator(importText);
+    const rawRows = parseCsvRfc4180(importText, separator);
+    const parsed = rawRows
+      .map((row) => row.map((cell) => stripFormulaGuard(cell).trim()))
+      .filter((row) => row.some((cell) => cell.length > 0));
 
     if (parsed.length > 0) {
       setParsedRows(parsed);
-      // Try to intelligently detect mapping indices if first row looks like a header
-      const headers = parsed[0];
-      const map = { sn: 0, quote_ref: 1, date: 2, sales_person: 3, client: 4, value: -1, status: -1 };
-      
-      headers.forEach((h, idx) => {
-        const low = h.toLowerCase().trim();
-        if (low.includes('s/n') || low.includes('sn') || low.includes('serial')) map.sn = idx;
-        else if (low.includes('quote') || low.includes('ref') || low.includes('reference')) map.quote_ref = idx;
-        else if (low.includes('date') || low.includes('listed') || low.includes('received') || low.includes('log')) map.date = idx;
-        else if (low.includes('sales') || low.includes('person') || low.includes('rep') || low.includes('initials')) map.sales_person = idx;
-        else if (low.includes('client') || low.includes('company') || low.includes('customer') || low.includes('account')) map.client = idx;
-        else if (low.includes('value') || low.includes('aed') || low.includes('price') || low.includes('amount')) map.value = idx;
-        else if (low.includes('status') || low.includes('stage')) map.status = idx;
-      });
+      // Deterministically map headers using specificity scoring (prevents loose substring overwrites)
+      const map = detectEnquiryImportColumns(parsed[0]);
       setColumnMappings(map);
       setImportStep('preview');
     }

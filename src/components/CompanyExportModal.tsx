@@ -34,6 +34,7 @@ interface CompanyExportModalProps {
   companies: Company[];
   contacts?: Contact[];
   activeWorkspace?: Workspace;
+  triggerToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 // Preset definition
@@ -148,8 +149,25 @@ export default function CompanyExportModal({
   onClose,
   companies,
   contacts = [],
-  activeWorkspace
+  activeWorkspace,
+  triggerToast
 }: CompanyExportModalProps) {
+  const [feedbackNotice, setFeedbackNotice] = useState<{ text: string; type: 'info' | 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (!feedbackNotice) return;
+    const t = setTimeout(() => setFeedbackNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [feedbackNotice]);
+
+  const notify = (text: string, type: 'info' | 'success' | 'error' = 'info') => {
+    if (triggerToast) {
+      triggerToast(text, type);
+    } else {
+      setFeedbackNotice({ text, type });
+    }
+  };
+
   // Only consider active, non-deleted companies
   const activeCompanies = useMemo(() => {
     return (companies || []).filter((c) => !c.is_deleted && !(c as any).deleted);
@@ -605,7 +623,7 @@ export default function CompanyExportModal({
   // CSV Export Trigger
   const handleExportCSV = () => {
     if (selectedCompanies.length === 0) {
-      alert('No companies are currently selected for export. Please ensure at least one company row is checked.');
+      notify('No companies are currently selected for export. Please ensure at least one company row is checked.', 'info');
       return;
     }
 
@@ -620,17 +638,22 @@ export default function CompanyExportModal({
       if (preset) filterLabel = preset.label;
     }
 
-    exportCompaniesToCSV({
+    const exported = exportCompaniesToCSV({
       companies: selectedCompanies,
       contacts,
       filterLabel
     });
+    if (exported) {
+      notify(`Exported ${selectedCompanies.length} ${selectedCompanies.length === 1 ? 'company' : 'companies'} to CSV.`, 'success');
+    } else {
+      notify('No companies available to export.', 'info');
+    }
   };
 
   // PDF / Print Trigger
   const handlePrintPDF = () => {
     if (selectedCompanies.length === 0) {
-      alert('No companies are currently selected for export. Please ensure at least one company row is checked.');
+      notify('No companies are currently selected for export. Please ensure at least one company row is checked.', 'info');
       return;
     }
     window.print();
@@ -1145,6 +1168,22 @@ export default function CompanyExportModal({
               </div>
             </div>
           </div>
+
+          {/* Inline feedback banner (fallback when no parent toast handler is supplied) */}
+          {feedbackNotice && (
+            <div
+              role="status"
+              className={`px-6 py-2.5 text-xs font-semibold border-t ${
+                feedbackNotice.type === 'error'
+                  ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900'
+                  : feedbackNotice.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900'
+              }`}
+            >
+              {feedbackNotice.text}
+            </div>
+          )}
 
           {/* Modal Footer: Action Buttons */}
           <div className="px-6 py-4.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/90 shrink-0">

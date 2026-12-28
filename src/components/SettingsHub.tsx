@@ -49,6 +49,8 @@ import { auth, db, safeDeleteDoc, safeGetDocs, safeUpdateDoc } from '../firebase
 import { isWorkspaceAdmin, getUserRoleInWorkspace, getUserWorkspaceRole, canManageWorkspace, canModifyRegistrySettings } from '../utils/permissions';
 import { clearAllLocalStores } from '../services/db';
 import { backfillMissingWorkspaceIds } from '../utils/migration';
+import { serializeCsv } from '../utils/csvExport';
+import { downloadCsvFile } from '../utils/download';
 import {
   formatPattern,
   getWorkspaceSequenceCounters,
@@ -641,27 +643,24 @@ export default function SettingsHub({
   });
 
   const handleExportAuditCsv = () => {
+    if (filteredAuditLogs.length === 0) {
+      if (triggerToast) triggerToast('No audit trail records match the current filters to export.', 'info');
+      return;
+    }
+
     const headers = ['Timestamp', 'User Name', 'User Email', 'Action', 'Entity Type', 'Entity Title / Doc ID', 'Details'];
     const rows = filteredAuditLogs.map((log) => [
-      `"${log.timestamp ? new Date(log.timestamp).toLocaleString().replace(/"/g, '""') : ''}"`,
-      `"${(log.changed_by_name || '').replace(/"/g, '""')}"`,
-      `"${(log.changed_by_email || '').replace(/"/g, '""')}"`,
-      `"${(log.action || '').toUpperCase()}"`,
-      `"${(log.entity_type || '').toUpperCase()}"`,
-      `"${(log.entity_title || log.document_id || '').replace(/"/g, '""')}"`,
-      `"${(log.details || '').replace(/"/g, '""').replace(/\n/g, ' ')}"`
+      log.timestamp ? new Date(log.timestamp).toLocaleString() : '',
+      log.changed_by_name || '',
+      log.changed_by_email || '',
+      (log.action || '').toUpperCase(),
+      (log.entity_type || '').toUpperCase(),
+      log.entity_title || log.document_id || '',
+      log.details || ''
     ]);
 
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `System_Audit_Trail_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const csvContent = serializeCsv(headers, rows);
+    downloadCsvFile(`System_Audit_Trail_${new Date().toISOString().slice(0, 10)}.csv`, csvContent);
     if (triggerToast) triggerToast('Audit trail CSV exported successfully', 'success');
   };
 
