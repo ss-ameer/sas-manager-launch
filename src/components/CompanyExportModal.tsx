@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Z_BLOCKING_DIALOG } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
-import { Company, Contact, Workspace } from '../types';
+import { Company, Contact, Workspace, getCompanyPhones, getCompanyEmails, getContactPhones, getContactEmails } from '../types';
 import { SYSTEM_INDUSTRY_TAXONOMY, isCompanyUntagged } from '../utils/defaults';
 import { useIndustryTaxonomy } from '../hooks/useIndustryTaxonomy';
 import { getParentIndustry, formatIndustryBadge } from '../utils/taxonomy';
@@ -1225,143 +1226,150 @@ export default function CompanyExportModal({
       </div>
 
       {/* ========================================================================= */}
-      {/* 2. DEDICATED PRINT VIEW (Isolated for @media print, hidden on screen)     */}
+      {/* 2. DEDICATED PRINT PORTAL (Mounted on document.body via .sas-print-portal) */}
       {/* ========================================================================= */}
-      <div
-        id="company-directory-print-area"
-        className="hidden print:block print:w-full print:m-0 print:p-0 bg-white text-black font-sans text-xs"
-      >
-        <style dangerouslySetInnerHTML={{ __html: `
-          @media print {
-            body * {
-              visibility: hidden !important;
-            }
-            #company-directory-print-area, #company-directory-print-area * {
-              visibility: visible !important;
-            }
-            #company-directory-print-area {
-              position: absolute !important;
-              left: 0 !important;
-              top: 0 !important;
-              width: 100% !important;
-              margin: 0 !important;
-              padding: 12mm 10mm !important;
-              background: white !important;
-              color: black !important;
-            }
-            @page {
-              size: A4 portrait;
-              margin: 12mm 10mm;
-            }
-            .print-table-row {
-              page-break-inside: avoid !important;
-              break-inside: avoid !important;
-            }
-          }
-        ` }} />
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            id="company-directory-print-area"
+            className="sas-print-portal hidden print:block print:w-full print:m-0 print:p-0 bg-white text-black font-sans text-xs"
+          >
+            {/* Executive Report Header */}
+            <div className="border-b-2 border-slate-900 pb-3 mb-4 flex items-end justify-between">
+              <div>
+                <h1 className="text-xl font-black tracking-tight text-slate-950 uppercase font-sans">
+                  SAS-Manager — Company Directory Report
+                </h1>
+                <p className="text-[11px] text-slate-600 font-sans mt-0.5">
+                  Criteria: <span className="font-semibold text-slate-900">{filterCriteriaSummary}</span>
+                </p>
+              </div>
+              <div className="text-right text-[10px] text-slate-500 font-mono">
+                <div>Generated: {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+                <div className="font-bold text-slate-800">Total Accounts: {selectedCompanies.length}</div>
+              </div>
+            </div>
 
-        {/* Executive Report Header */}
-        <div className="border-b-2 border-slate-900 pb-3 mb-4 flex items-end justify-between">
-          <div>
-            <h1 className="text-xl font-black tracking-tight text-slate-950 uppercase font-sans">
-              SAS-Manager — Company Directory Report
-            </h1>
-            <p className="text-[11px] text-slate-600 font-sans mt-0.5">
-              Criteria: <span className="font-semibold text-slate-900">{filterCriteriaSummary}</span>
-            </p>
-          </div>
-          <div className="text-right text-[10px] text-slate-500 font-mono">
-            <div>Generated: {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
-            <div className="font-bold text-slate-800">Total Accounts: {selectedCompanies.length}</div>
-          </div>
-        </div>
+            {/* Structured A4 Table */}
+            <table className="w-full text-left text-[10px] border-collapse">
+              <thead>
+                <tr className="bg-slate-100 text-slate-800 border-y border-slate-300 font-mono uppercase tracking-wider text-[9px]">
+                  <th className="py-1.5 px-1.5 font-bold w-14">Ref ID</th>
+                  <th className="py-1.5 px-1.5 font-bold">Company Name</th>
+                  <th className="py-1.5 px-1.5 font-bold">TRN / Trade License No.</th>
+                  <th className="py-1.5 px-1.5 font-bold">Industry Sector</th>
+                  <th className="py-1.5 px-1.5 font-bold w-16">City</th>
+                  <th className="py-1.5 px-1.5 font-bold">Primary Contact</th>
+                  <th className="py-1.5 px-1.5 font-bold">Phone &amp; Email</th>
+                  <th className="py-1.5 px-1.5 font-bold w-16">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {selectedCompanies.map((company, idx) => {
+                  const refId = getReferenceId('CMP', company, companies);
+                  const badge = formatIndustryBadge(company);
+                  const primaryCt = getPrimaryContactForCompany(company.id, contacts);
+                  const trn = company.trn || company.tax_registration_no || '';
+                  const tradeLicenseNo = company.trade_license_no || '';
+                  const phone =
+                    company.general_phone ||
+                    company.phone ||
+                    getCompanyPhones(company)[0]?.value ||
+                    primaryCt?.mobile ||
+                    getContactPhones(primaryCt)[0]?.value ||
+                    '-';
+                  const email =
+                    company.general_email ||
+                    company.email ||
+                    getCompanyEmails(company)[0]?.value ||
+                    primaryCt?.email ||
+                    getContactEmails(primaryCt)[0]?.value ||
+                    '';
 
-        {/* Structured A4 Table */}
-        <table className="w-full text-left text-[11px] border-collapse">
-          <thead>
-            <tr className="bg-slate-100 text-slate-800 border-y border-slate-300 font-mono uppercase tracking-wider text-[10px]">
-              <th className="py-2 px-2.5 font-bold w-16">Ref ID</th>
-              <th className="py-2 px-2.5 font-bold">Company Name</th>
-              <th className="py-2 px-2.5 font-bold">Industry Sector & Sub-Type</th>
-              <th className="py-2 px-2.5 font-bold w-20">City</th>
-              <th className="py-2 px-2.5 font-bold">Primary Contact</th>
-              <th className="py-2 px-2.5 font-bold">Phone / Tel</th>
-              <th className="py-2 px-2.5 font-bold w-20">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {selectedCompanies.map((company, idx) => {
-              const refId = getReferenceId('CMP', company, companies);
-              const badge = formatIndustryBadge(company);
-              const primaryCt = getPrimaryContactForCompany(company.id, contacts);
-              const phone = company.general_phone || (company.phones && company.phones[0]?.number) || '-';
-
-              return (
-                <tr
-                  key={company.id || idx}
-                  className={`print-table-row ${idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}`}
-                >
-                  <td className="py-2 px-2.5 font-mono font-bold text-slate-600">
-                    {refId}
-                  </td>
-                  <td className="py-2 px-2.5 font-bold text-slate-900">
-                    {company.display_name || company.canonical_name}
-                    {company.isInternalCompany && (
-                      <span className="ml-1.5 text-[9px] font-mono text-purple-700 font-bold">
-                        [Internal]
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 px-2.5 text-slate-800">
-                    <span className="font-semibold">{badge.icon} {badge.displayText}</span>
-                    {badge.parentLabel && badge.parentLabel !== badge.displayText && (
-                      <span className="block text-[9px] text-slate-500 font-normal">
-                        ({badge.parentLabel})
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 px-2.5 text-slate-700">
-                    {company.city || '-'}
-                  </td>
-                  <td className="py-2 px-2.5 text-slate-800">
-                    {primaryCt ? (
-                      <div>
-                        <span className="font-semibold">{primaryCt.full_name}</span>
-                        {primaryCt.designation && (
-                          <span className="block text-[9px] text-slate-500">
-                            {primaryCt.designation}
+                  return (
+                    <tr
+                      key={company.id || idx}
+                      className={`break-inside-avoid ${idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}`}
+                    >
+                      <td className="py-1.5 px-1.5 font-mono font-bold text-slate-600 align-top">
+                        {refId}
+                      </td>
+                      <td className="py-1.5 px-1.5 font-bold text-slate-900 align-top">
+                        {company.display_name || company.canonical_name}
+                        {company.isInternalCompany && (
+                          <span className="ml-1 text-[8.5px] font-mono text-purple-700 font-bold">
+                            [Internal]
                           </span>
                         )}
-                      </div>
-                    ) : (
-                      <span className="text-slate-400 italic">-</span>
-                    )}
-                  </td>
-                  <td className="py-2 px-2.5 font-mono text-slate-700 text-[10px]">
-                    {phone}
-                  </td>
-                  <td className="py-2 px-2.5">
-                    <span className="font-semibold text-slate-800">
-                      {company.relationship || 'Prospect'}
-                    </span>
-                    {company.temperature && (
-                      <span className="block text-[9px] text-slate-500">
-                        {company.temperature}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                      </td>
+                      <td className="py-1.5 px-1.5 font-mono text-[9px] text-slate-700 align-top">
+                        {trn ? (
+                          <div>
+                            <span className="text-slate-500">TRN:</span> {trn}
+                          </div>
+                        ) : null}
+                        {tradeLicenseNo ? (
+                          <div>
+                            <span className="text-slate-500">Lic:</span> {tradeLicenseNo}
+                          </div>
+                        ) : null}
+                        {!trn && !tradeLicenseNo && <span className="text-slate-400">-</span>}
+                      </td>
+                      <td className="py-1.5 px-1.5 text-slate-800 align-top">
+                        <span className="font-semibold">{badge.icon} {badge.displayText}</span>
+                        {badge.parentLabel && badge.parentLabel !== badge.displayText && (
+                          <span className="block text-[8.5px] text-slate-500 font-normal">
+                            ({badge.parentLabel})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-1.5 text-slate-700 align-top">
+                        {company.city || '-'}
+                      </td>
+                      <td className="py-1.5 px-1.5 text-slate-800 align-top">
+                        {primaryCt ? (
+                          <div>
+                            <span className="font-semibold">{primaryCt.full_name}</span>
+                            {primaryCt.designation && (
+                              <span className="block text-[8.5px] text-slate-500">
+                                {primaryCt.designation}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 italic">-</span>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-1.5 font-mono text-slate-700 text-[9px] align-top">
+                        <div>{phone}</div>
+                        {email && (
+                          <div className="text-slate-500 break-all mt-0.5">{email}</div>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-1.5 align-top">
+                        <span className="font-semibold text-slate-800">
+                          {company.relationship || 'Prospect'}
+                        </span>
+                        {company.temperature && (
+                          <span className="block text-[8.5px] text-slate-500">
+                            {company.temperature}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
 
-        {/* Print Footer */}
-        <div className="mt-6 pt-3 border-t border-slate-300 flex items-center justify-between text-[9px] text-slate-400 font-mono">
-          <span>SAS-Manager Executive Directory • Confidential</span>
-          <span>Page 1 of Directory Report</span>
-        </div>
-      </div>
+            {/* Print Footer */}
+            <div className="mt-6 pt-3 border-t border-slate-300 flex items-center justify-between text-[9px] text-slate-400 font-mono">
+              <span>SAS-Manager Executive Directory • Confidential</span>
+              <span>{activeWorkspace?.name ? `${activeWorkspace.name} • ` : ''}{selectedCompanies.length} Accounts</span>
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

@@ -4,6 +4,7 @@ import { SYSTEM_CALL_STATUSES, SYSTEM_CALL_OUTCOMES } from '../utils/defaults';
 import { isSuccessStatus } from '../utils/activityLogic';
 import { serializeCsv, sanitizeFilenamePart } from '../utils/csvExport';
 import { downloadCsvFile } from '../utils/download';
+import { escapeHtml, sanitizePrintUrl, printSafeHtmlDocument } from '../utils/safePrintHtml';
 import {
   FileText,
   Printer,
@@ -423,25 +424,30 @@ export default function CallLogReportModal({
     notify(`Exported ${rows.length} activity ${rows.length === 1 ? 'record' : 'records'} to CSV.`, 'success');
   };
 
-  // Printable Report Generation
+  // Printable Report Generation (sanitized HTML + safe iframe printing)
   const handlePrintPDF = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert('Please allow popups to generate the printable PDF report.');
+    if (sortedFilteredLogs.length === 0) {
+      notify('No activity records match the selected filters to print.', 'info');
       return;
     }
+
+    const workspaceName = activeWorkspace?.name || 'Workspace';
+    const generatedAt = new Date().toLocaleString();
 
     const htmlContent = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Activities Log Report - ${activeWorkspace.name}</title>
+          <meta charset="utf-8" />
+          <title>Activities Log Report - ${escapeHtml(workspaceName)}</title>
           <style>
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            @page { size: A4 portrait; margin: 12mm 10mm; }
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; padding: 24px; margin: 0; }
             .header { border-bottom: 2px solid #2563eb; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-start; }
             .title { font-size: 22px; font-weight: 800; color: #0f172a; margin: 0; }
             .subtitle { font-size: 12px; color: #64748b; margin-top: 4px; }
-            .badge { background: #eff6ff; color: #1d4ed8; padding: 4px 8px; border-radius: 4px; font-weight: 700; font-size: 11px; }
+            .badge { background: #eff6ff; color: #1d4ed8; padding: 4px 8px; border-radius: 4px; font-weight: 700; font-size: 11px; display: inline-block; }
             .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
             .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
             .card-label { font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; }
@@ -449,7 +455,7 @@ export default function CallLogReportModal({
             table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 11px; }
             th { background: #0f172a; color: #ffffff; text-align: left; padding: 6px 8px; font-weight: 700; vertical-align: top; }
             td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; color: #1e293b; vertical-align: top; }
-            tr { min-height: 38px; }
+            tr { min-height: 38px; break-inside: avoid; page-break-inside: avoid; }
             tr:nth-child(even) { background: #f8fafc; }
             .notes-cell {
               max-width: 220px;
@@ -483,23 +489,24 @@ export default function CallLogReportModal({
                 word-break: break-word !important;
               }
               tr {
+                break-inside: avoid;
                 page-break-inside: avoid;
               }
             }
           </style>
         </head>
         <body>
-          <div className="header">
+          <div class="header">
             <div>
-              <h1 className="title">Activities Log Report</h1>
-              <div className="subtitle">
-                Workspace: <strong>${activeWorkspace.name}</strong> | Generated on ${new Date().toLocaleString()}
+              <h1 class="title">Activities Log Report</h1>
+              <div class="subtitle">
+                Workspace: <strong>${escapeHtml(workspaceName)}</strong> | Generated on ${escapeHtml(generatedAt)}
               </div>
             </div>
             <div style="text-align: right;">
-              <span className="badge">${reportPeriod.toUpperCase()} REPORT</span>
+              <span class="badge">${escapeHtml(reportPeriod.toUpperCase())} REPORT</span>
               <div style="font-size: 11px; color: #475569; margin-top: 4px; font-weight: 600;">
-                Period: ${effectiveStart} to ${effectiveEnd}
+                Period: ${escapeHtml(effectiveStart)} to ${escapeHtml(effectiveEnd)}
               </div>
             </div>
           </div>
@@ -510,29 +517,29 @@ export default function CallLogReportModal({
           <div class="grid" style="grid-template-columns: repeat(${includeInternalOps && internalOpsLogs.length > 0 ? 5 : 4}, 1fr);">
             <div class="card">
               <div class="card-label">Total Activity Logged</div>
-              <div class="card-val">${totalCalls}</div>
+              <div class="card-val">${escapeHtml(totalCalls)}</div>
             </div>
             <div class="card">
               <div class="card-label">Completed Activities</div>
-              <div class="card-val" style="color: #059669;">${completedCalls}</div>
+              <div class="card-val" style="color: #059669;">${escapeHtml(completedCalls)}</div>
             </div>
             ${
               includeInternalOps && internalOpsLogs.length > 0
                 ? `
             <div class="card">
               <div class="card-label">Internal Ops Tasks</div>
-              <div class="card-val" style="color: #4338ca;">${internalOpsLogs.length}</div>
+              <div class="card-val" style="color: #4338ca;">${escapeHtml(internalOpsLogs.length)}</div>
             </div>
             `
                 : ''
             }
             <div class="card">
               <div class="card-label">Interested / Quotes</div>
-              <div class="card-val" style="color: #2563eb;">${interestedCount}</div>
+              <div class="card-val" style="color: #2563eb;">${escapeHtml(interestedCount)}</div>
             </div>
             <div class="card">
               <div class="card-label">No Answer / Voicemail</div>
-              <div class="card-val" style="color: #d97706;">${noAnswerCount}</div>
+              <div class="card-val" style="color: #d97706;">${escapeHtml(noAnswerCount)}</div>
             </div>
           </div>
           `
@@ -542,7 +549,7 @@ export default function CallLogReportModal({
           ${
             includeTable
               ? `
-          <h3 style="font-size: 14px; margin-bottom: 8px; color: #0f172a;">Call Operations & Outreach Activity Log (${salesOutreachLogs.length})</h3>
+          <h3 style="font-size: 14px; margin-bottom: 8px; color: #0f172a;">Call Operations &amp; Outreach Activity Log (${escapeHtml(salesOutreachLogs.length)})</h3>
           <table>
             <thead>
               <tr>
@@ -578,12 +585,13 @@ export default function CallLogReportModal({
                         }
 
                         const rawStatus = l.status || '';
+                        const safeStatus = escapeHtml(rawStatus || '-');
                         const st = rawStatus.toLowerCase();
-                        let statusBadgeHtml = `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${rawStatus || '-'}</span>`;
+                        let statusBadgeHtml = `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeStatus}</span>`;
                         if (isSuccessStatus(rawStatus)) {
-                          statusBadgeHtml = `<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${rawStatus}</span>`;
+                          statusBadgeHtml = `<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeStatus}</span>`;
                         } else if (st === 'scheduled / planned' || st === 'scheduled' || st.includes('scheduled') || st.includes('planned') || st.includes('in progress')) {
-                          statusBadgeHtml = `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${rawStatus}</span>`;
+                          statusBadgeHtml = `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeStatus}</span>`;
                         } else if (
                           st === 'invalid number' ||
                           st === 'cancelled' ||
@@ -599,7 +607,7 @@ export default function CallLogReportModal({
                           st.includes('dropped') ||
                           st.includes('no show')
                         ) {
-                          statusBadgeHtml = `<span style="background:#fff1f2; color:#be123c; border:1px solid #fecdd3; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${rawStatus}</span>`;
+                          statusBadgeHtml = `<span style="background:#fff1f2; color:#be123c; border:1px solid #fecdd3; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeStatus}</span>`;
                         } else if (
                           st === 'busy' ||
                           st.includes('no answer') ||
@@ -609,12 +617,12 @@ export default function CallLogReportModal({
                           st.includes('disconnected') ||
                           st.includes('rescheduled')
                         ) {
-                          statusBadgeHtml = `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${rawStatus}</span>`;
+                          statusBadgeHtml = `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeStatus}</span>`;
                         }
 
-                        // Outcome Badge with distinction between conversions (green), follow-ups (blue), warnings (red), and neutral/general (gray)
                         const getOutcomeBadgeHtml = (outcome?: string) => {
                           if (!outcome) return `<span style="color:#94a3b8;">-</span>`;
+                          const safeOutcome = escapeHtml(outcome);
                           const o = outcome.toLowerCase();
 
                           if (
@@ -629,7 +637,7 @@ export default function CallLogReportModal({
                             o.includes('site inspected') ||
                             o.includes('decision maker')
                           ) {
-                            return `<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${outcome}</span>`;
+                            return `<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeOutcome}</span>`;
                           }
 
                           if (
@@ -639,7 +647,7 @@ export default function CallLogReportModal({
                             o.includes('decision pending') ||
                             o.includes('information gathered')
                           ) {
-                            return `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${outcome}</span>`;
+                            return `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeOutcome}</span>`;
                           }
 
                           if (
@@ -651,11 +659,10 @@ export default function CallLogReportModal({
                             o.includes('dnc') ||
                             o.includes('gatekeeper')
                           ) {
-                            return `<span style="background:#fff1f2; color:#be123c; border:1px solid #fecdd3; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${outcome}</span>`;
+                            return `<span style="background:#fff1f2; color:#be123c; border:1px solid #fecdd3; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${safeOutcome}</span>`;
                           }
 
-                          // Neutral / General / Other (Gray / Slate)
-                          return `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:2px 8px; border-radius:12px; font-weight:600; font-size:10px; display:inline-block;">${outcome}</span>`;
+                          return `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:2px 8px; border-radius:12px; font-weight:600; font-size:10px; display:inline-block;">${safeOutcome}</span>`;
                         };
 
                         const outcomeBadgeHtml = getOutcomeBadgeHtml(l.outcome);
@@ -664,14 +671,14 @@ export default function CallLogReportModal({
 
                         return `
                 <tr>
-                  <td style="white-space:nowrap; font-weight:600; vertical-align: top; padding: 6px 8px;">${formatReportDate(l.date || l.createdAt)}</td>
+                  <td style="white-space:nowrap; font-weight:600; vertical-align: top; padding: 6px 8px;">${escapeHtml(formatReportDate(l.date || l.createdAt))}</td>
                   <td style="vertical-align: top; padding: 6px 8px;">${channelBadgeHtml}</td>
                   <td style="vertical-align: top; padding: 6px 8px;">${statusBadgeHtml}</td>
                   <td style="vertical-align: top; padding: 6px 8px;">${outcomeBadgeHtml}</td>
-                  <td style="vertical-align: top; padding: 6px 8px;"><strong>${l.company_name || l.unlinked_name || 'Direct Client'}</strong></td>
-                  <td style="vertical-align: top; padding: 6px 8px;">${l.contact_name || '-'}${contactDetail ? `<br/><span style="color:#64748b;">${contactDetail}</span>` : ''}</td>
-                  <td style="vertical-align: top; padding: 6px 8px;">${loggedByFormatted}</td>
-                  <td class="notes-cell" style="vertical-align: top; padding: 6px 8px; max-width: 220px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; max-height: 2.7em; word-break: break-word;">${l.requirement_notes || '-'}</td>
+                  <td style="vertical-align: top; padding: 6px 8px;"><strong>${escapeHtml(l.company_name || l.unlinked_name || 'Direct Client')}</strong></td>
+                  <td style="vertical-align: top; padding: 6px 8px;">${escapeHtml(l.contact_name || '-')}${contactDetail ? `<br/><span style="color:#64748b;">${escapeHtml(contactDetail)}</span>` : ''}</td>
+                  <td style="vertical-align: top; padding: 6px 8px;">${escapeHtml(loggedByFormatted)}</td>
+                  <td class="notes-cell" style="vertical-align: top; padding: 6px 8px; max-width: 220px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; max-height: 2.7em; word-break: break-word;">${escapeHtml(l.requirement_notes || '-')}</td>
                 </tr>
               `;
                       })
@@ -686,7 +693,7 @@ export default function CallLogReportModal({
           ${
             includeTable && includeInternalOps && internalOpsLogs.length > 0
               ? `
-          <h3 style="font-size: 14px; margin-top: 24px; margin-bottom: 8px; color: #4338ca;">Internal Operations & Administrative Tasks (${internalOpsLogs.length})</h3>
+          <h3 style="font-size: 14px; margin-top: 24px; margin-bottom: 8px; color: #4338ca;">Internal Operations &amp; Administrative Tasks (${escapeHtml(internalOpsLogs.length)})</h3>
           <table>
             <thead>
               <tr style="background:#3730a3;">
@@ -696,7 +703,7 @@ export default function CallLogReportModal({
                 <th style="vertical-align: top; padding: 6px 8px; width: 11%;">Status</th>
                 <th style="vertical-align: top; padding: 6px 8px; width: 14%;">Owner / Agent</th>
                 <th style="vertical-align: top; padding: 6px 8px; width: 10%;">Requester</th>
-                <th style="vertical-align: top; padding: 6px 8px; width: 16%;">Deliverable & Notes</th>
+                <th style="vertical-align: top; padding: 6px 8px; width: 16%;">Deliverable &amp; Notes</th>
               </tr>
             </thead>
             <tbody>
@@ -712,7 +719,7 @@ export default function CallLogReportModal({
                   const notes = l.requirement_notes || l.notes || '';
                   const deliverable = l.deliverableUrl ? l.deliverableUrl.trim() : '';
 
-                  let statusBadgeHtml = `<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${rawStatus}</span>`;
+                  let statusBadgeHtml = `<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">${escapeHtml(rawStatus)}</span>`;
                   if (rawStatus.toLowerCase() === 'in progress') {
                     statusBadgeHtml = `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:12px; font-weight:700; font-size:10px; display:inline-block;">In Progress</span>`;
                   } else if (rawStatus.toLowerCase() === 'scheduled') {
@@ -722,31 +729,34 @@ export default function CallLogReportModal({
                   let deliverableHtml = '';
                   if (deliverable) {
                     const displayUrl = deliverable.length > 35 ? deliverable.substring(0, 32) + '...' : deliverable;
-                    deliverableHtml = `<div style="margin-top:4px; font-size:10px;"><strong>Deliverable:</strong> <a href="${deliverable}" target="_blank" style="color:#2563eb; text-decoration:underline;">${displayUrl}</a></div>`;
+                    const safeUrl = sanitizePrintUrl(deliverable);
+                    deliverableHtml = safeUrl
+                      ? `<div style="margin-top:4px; font-size:10px;"><strong>Deliverable:</strong> <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; text-decoration:underline;">${escapeHtml(displayUrl)}</a></div>`
+                      : `<div style="margin-top:4px; font-size:10px;"><strong>Deliverable:</strong> <span style="color:#475569;">${escapeHtml(displayUrl)}</span></div>`;
                   }
 
                   return `
                 <tr>
-                  <td style="white-space:nowrap; font-weight:600; vertical-align: top; padding: 6px 8px;">${dateFormatted}</td>
+                  <td style="white-space:nowrap; font-weight:600; vertical-align: top; padding: 6px 8px;">${escapeHtml(dateFormatted)}</td>
                   <td style="vertical-align: top; padding: 6px 8px; font-weight:700; color:#1e1b4b;">
-                    <div>${title}</div>
+                    <div>${escapeHtml(title)}</div>
                     <div style="font-size:10px; font-weight:normal; color:#64748b; margin-top:2px;">Channel: Internal Task</div>
                   </td>
                   <td style="vertical-align: top; padding: 6px 8px;">
                     <span style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe; padding:2px 6px; border-radius:4px; font-weight:700; font-size:10px;">
-                      ${category}
+                      ${escapeHtml(category)}
                     </span>
                   </td>
                   <td style="vertical-align: top; padding: 6px 8px;">${statusBadgeHtml}</td>
                   <td style="vertical-align: top; padding: 6px 8px;">
-                    <div style="font-weight:600;">${owner}</div>
+                    <div style="font-weight:600;">${escapeHtml(owner)}</div>
                   </td>
                   <td style="vertical-align: top; padding: 6px 8px; font-size:10px; color:#475569;">
-                    <div><strong>Req:</strong> ${requester}</div>
-                    ${duration ? `<div style="color:#64748b; margin-top:2px;">⏱ ${duration}</div>` : ''}
+                    <div><strong>Req:</strong> ${escapeHtml(requester)}</div>
+                    ${duration ? `<div style="color:#64748b; margin-top:2px;">&#9201; ${escapeHtml(duration)}</div>` : ''}
                   </td>
                   <td class="notes-cell" style="vertical-align: top; padding: 6px 8px; max-width: 220px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; max-height: 4em; word-break: break-word;">
-                    <div>${notes || '—'}</div>
+                    <div>${escapeHtml(notes || '—')}</div>
                     ${deliverableHtml}
                   </td>
                 </tr>
@@ -762,7 +772,7 @@ export default function CallLogReportModal({
           ${
             includeFollowups && pendingFollowupsList.length > 0
               ? `
-          <h3 style="font-size: 14px; margin-top: 24px; margin-bottom: 8px; color: #b45309;">Scheduled Follow-Ups (${pendingFollowupsList.length})</h3>
+          <h3 style="font-size: 14px; margin-top: 24px; margin-bottom: 8px; color: #b45309;">Scheduled Follow-Ups (${escapeHtml(pendingFollowupsList.length)})</h3>
           <table>
             <thead>
               <tr style="background:#b45309;">
@@ -779,12 +789,12 @@ export default function CallLogReportModal({
                 .map(
                   (f) => `
                 <tr>
-                  <td style="font-weight:700; color:#b45309; vertical-align: top; padding: 6px 8px;">${formatReportDate(f.next_followup_date)}</td>
-                  <td style="vertical-align: top; padding: 6px 8px;"><strong>${f.company_name || f.unlinked_name || 'Direct Client'}</strong></td>
-                  <td style="vertical-align: top; padding: 6px 8px;">${f.contact_name || '-'}</td>
-                  <td style="vertical-align: top; padding: 6px 8px;">${f.contact_phone || f.email_address || '-'}</td>
-                  <td style="vertical-align: top; padding: 6px 8px;">${normalizeAgentName(f.logged_by || (f as any).sales_person || (f as any).handled_by_team_member_name)}</td>
-                  <td class="notes-cell" style="vertical-align: top; padding: 6px 8px; max-width: 220px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; max-height: 2.7em; word-break: break-word;">${f.requirement_notes || '-'}</td>
+                  <td style="font-weight:700; color:#b45309; vertical-align: top; padding: 6px 8px;">${escapeHtml(formatReportDate(f.next_followup_date))}</td>
+                  <td style="vertical-align: top; padding: 6px 8px;"><strong>${escapeHtml(f.company_name || f.unlinked_name || 'Direct Client')}</strong></td>
+                  <td style="vertical-align: top; padding: 6px 8px;">${escapeHtml(f.contact_name || '-')}</td>
+                  <td style="vertical-align: top; padding: 6px 8px;">${escapeHtml(f.contact_phone || f.email_address || '-')}</td>
+                  <td style="vertical-align: top; padding: 6px 8px;">${escapeHtml(normalizeAgentName(f.logged_by || (f as any).sales_person || (f as any).handled_by_team_member_name))}</td>
+                  <td class="notes-cell" style="vertical-align: top; padding: 6px 8px; max-width: 220px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; max-height: 2.7em; word-break: break-word;">${escapeHtml(f.requirement_notes || '-')}</td>
                 </tr>
               `
                 )
@@ -795,21 +805,17 @@ export default function CallLogReportModal({
               : ''
           }
 
-          <div className="footer">
-            Omni Suite Call Operations & Queue Engine &bull; Confidential Internal Report
+          <div class="footer">
+            Omni Suite Call Operations &amp; Queue Engine &bull; Confidential Internal Report
           </div>
-
-          <script>
-            window.onload = function() {
-              window.print();
-            }
-          </script>
         </body>
       </html>
     `;
 
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
+    printSafeHtmlDocument(htmlContent, {
+      title: `Activities_Log_Report_${effectiveStart}_to_${effectiveEnd}`,
+      onError: (msg) => notify(msg, 'error')
+    });
   };
 
   return (

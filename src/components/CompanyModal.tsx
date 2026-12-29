@@ -96,6 +96,7 @@ import CompanyExportModal from './CompanyExportModal';
 import ScanCompanyModal from './companies/ScanCompanyModal';
 import { serializeCsv } from '../utils/csvExport';
 import { downloadCsvFile } from '../utils/download';
+import { escapeHtml, printSafeHtmlDocument } from '../utils/safePrintHtml';
 
 
 const CreatableCombobox = ({ value, onChange, onCreateOption, options, placeholder, className }: any) => {
@@ -603,140 +604,7 @@ export default function CompanyModal({
     return filteredPhones.slice(start, start + pageSize);
   }, [filteredPhones, currentPage, pageSize]);
 
-  // Note: handleExportDirectoryCSV is defined below filteredCompanies so Companies mode respects active filters.
-
-  const handlePrintDirectoryPDF = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert('Please allow popups to open printable report.');
-      return;
-    }
-
-    const titleText =
-      viewMode === 'companies'
-        ? 'Companies Registry Directory'
-        : viewMode === 'contacts'
-        ? 'People & Contacts Directory'
-        : 'Telecom Phone & Number Directory';
-
-    let tableHtml = '';
-
-    if (viewMode === 'companies') {
-      tableHtml = `
-        <table>
-          <thead>
-            <tr>
-              <th>Company Display Name</th>
-              <th>Canonical Name</th>
-              <th>Location</th>
-              <th>General Phone</th>
-              <th>General Email</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${(companies || [])
-              .map(
-                (c) => `
-              <tr>
-                <td><strong>${c.display_name}</strong></td>
-                <td>${c.canonical_name} (${c.legal_suffix})</td>
-                <td>${c.city}, ${c.country}</td>
-                <td>${c.general_phone || '-'}</td>
-                <td>${c.general_email || '-'}</td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      `;
-    } else if (viewMode === 'contacts') {
-      tableHtml = `
-        <table>
-          <thead>
-            <tr>
-              <th>Contact Name</th>
-              <th>Designation</th>
-              <th>Company Name</th>
-              <th>Mobile</th>
-              <th>Landline</th>
-              <th>Email</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredContacts
-              .map(
-                (ct) => `
-              <tr>
-                <td><strong>${ct.full_name} ${ct.is_primary ? '(Primary)' : ''}</strong></td>
-                <td>${ct.designation || '-'}</td>
-                <td>${ct.companyName}</td>
-                <td>${ct.mobile || '-'}</td>
-                <td>${ct.landline || '-'}</td>
-                <td>${ct.email || '-'}</td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      `;
-    } else {
-      tableHtml = `
-        <table>
-          <thead>
-            <tr>
-              <th>Phone Number</th>
-              <th>Type</th>
-              <th>Name / Person</th>
-              <th>Company / Role</th>
-              <th>Location</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredPhones
-              .map(
-                (p) => `
-              <tr>
-                <td style="font-family:monospace; font-weight:bold;">${p.number}</td>
-                <td>${p.type}</td>
-                <td><strong>${p.entityName}</strong></td>
-                <td>${p.subText || '-'}</td>
-                <td>${p.location || '-'}</td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      `;
-    }
-
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>${titleText}</title>
-          <style>
-            body { font-family: system-ui, -apple-system, sans-serif; padding: 24px; color: #0f172a; }
-            h1 { font-size: 20px; font-weight: 800; border-bottom: 2px solid #2563eb; padding-bottom: 8px; margin-bottom: 16px; }
-            table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 12px; }
-            th { background: #0f172a; color: white; text-align: left; padding: 8px 10px; font-weight: 700; }
-            td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; }
-            tr:nth-child(even) { background: #f8fafc; }
-            @media print { button { display: none; } }
-          </style>
-        </head>
-        <body>
-          <h1>${titleText} (${activeWorkspace?.name || 'Workspace'})</h1>
-          <p style="font-size:11px; color:#64748b;">Generated on ${new Date().toLocaleString()}</p>
-          ${tableHtml}
-          <script>window.onload = function() { window.print(); }</script>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
-  };
+  // Note: handleExportDirectoryCSV and handlePrintDirectoryPDF are defined below filteredCompanies so Companies mode respects active filters.
 
   // Custom confirmation dialog state
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -1994,6 +1862,163 @@ export default function CompanyModal({
     const csvContent = serializeCsv(headers, rows);
     downloadCsvFile(filename, csvContent);
     notify(`Exported ${rows.length} ${entityLabel} to CSV.`, 'success');
+  };
+
+  const handlePrintDirectoryPDF = () => {
+    const notify = (msg: string, type: 'success' | 'info' | 'error') => {
+      if (triggerToast) triggerToast(msg, type);
+      else setLocalToast({ text: msg, type });
+    };
+
+    const titleText =
+      viewMode === 'companies'
+        ? 'Companies Registry Directory'
+        : viewMode === 'contacts'
+        ? 'People & Contacts Directory'
+        : 'Telecom Phone & Number Directory';
+
+    let tableHtml = '';
+
+    if (viewMode === 'companies') {
+      if (filteredCompanies.length === 0) {
+        notify('No matching companies to print.', 'info');
+        return;
+      }
+      tableHtml = `
+        <table>
+          <thead>
+            <tr>
+              <th>Company Display Name</th>
+              <th>Canonical Name</th>
+              <th>Location</th>
+              <th>General Phone</th>
+              <th>General Email</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredCompanies
+              .map((c) => {
+                const phone = c.general_phone || c.phone || getCompanyPhones(c)[0]?.value || '-';
+                const email = c.general_email || c.email || getCompanyEmails(c)[0]?.value || '-';
+                const locationText = [c.city, c.country].filter(Boolean).join(', ') || '-';
+                const suffixText = c.legal_suffix ? ` (${c.legal_suffix})` : '';
+                return `
+              <tr>
+                <td><strong>${escapeHtml(c.display_name || c.canonical_name || '-')}</strong></td>
+                <td>${escapeHtml(`${c.canonical_name || ''}${suffixText}`)}</td>
+                <td>${escapeHtml(locationText)}</td>
+                <td>${escapeHtml(phone)}</td>
+                <td>${escapeHtml(email)}</td>
+              </tr>
+            `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (viewMode === 'contacts') {
+      if (filteredContacts.length === 0) {
+        notify('No matching contacts to print.', 'info');
+        return;
+      }
+      tableHtml = `
+        <table>
+          <thead>
+            <tr>
+              <th>Contact Name</th>
+              <th>Designation</th>
+              <th>Company Name</th>
+              <th>Mobile</th>
+              <th>Landline</th>
+              <th>Email</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredContacts
+              .map(
+                (ct) => `
+              <tr>
+                <td><strong>${escapeHtml(ct.full_name || '-')}${ct.is_primary ? ' (Primary)' : ''}</strong></td>
+                <td>${escapeHtml(ct.designation || '-')}</td>
+                <td>${escapeHtml(ct.companyName || '-')}</td>
+                <td>${escapeHtml(ct.mobile || '-')}</td>
+                <td>${escapeHtml(ct.landline || '-')}</td>
+                <td>${escapeHtml(ct.email || '-')}</td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    } else {
+      if (filteredPhones.length === 0) {
+        notify('No matching phone numbers to print.', 'info');
+        return;
+      }
+      tableHtml = `
+        <table>
+          <thead>
+            <tr>
+              <th>Phone Number</th>
+              <th>Type</th>
+              <th>Name / Person</th>
+              <th>Company / Role</th>
+              <th>Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredPhones
+              .map(
+                (p) => `
+              <tr>
+                <td style="font-family:monospace; font-weight:bold;">${escapeHtml(p.number || '-')}</td>
+                <td>${escapeHtml(p.type || '-')}</td>
+                <td><strong>${escapeHtml(p.entityName || '-')}</strong></td>
+                <td>${escapeHtml(p.subText || '-')}</td>
+                <td>${escapeHtml(p.location || '-')}</td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    const workspaceLabel = activeWorkspace?.name || 'Workspace';
+    const generatedAt = new Date().toLocaleString();
+    const htmlDoc = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>${escapeHtml(titleText)}</title>
+          <style>
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            body { font-family: system-ui, -apple-system, sans-serif; padding: 24px; color: #0f172a; margin: 0; }
+            h1 { font-size: 20px; font-weight: 800; border-bottom: 2px solid #2563eb; padding-bottom: 8px; margin: 0 0 12px 0; }
+            table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 12px; }
+            th { background: #0f172a; color: #ffffff; text-align: left; padding: 8px 10px; font-weight: 700; }
+            td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; vertical-align: top; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
+            tr:nth-child(even) { background: #f8fafc; }
+            @page { size: A4 portrait; margin: 12mm 10mm; }
+            @media print { body { padding: 0; } button { display: none; } }
+          </style>
+        </head>
+        <body>
+          <h1>${escapeHtml(titleText)} (${escapeHtml(workspaceLabel)})</h1>
+          <p style="font-size:11px; color:#64748b; margin: 0 0 8px 0;">Generated on ${escapeHtml(generatedAt)}</p>
+          ${tableHtml}
+        </body>
+      </html>
+    `;
+
+    printSafeHtmlDocument(htmlDoc, {
+      title: `${titleText} - ${workspaceLabel}`,
+      onError: (msg) => notify(msg, 'error')
+    });
   };
 
   const handleClearCompanyFilters = () => {
@@ -4250,7 +4275,7 @@ export default function CompanyModal({
       )}
 
       {localToast && typeof document !== 'undefined' && createPortal(
-        <div className={`fixed bottom-6 right-6 ${Z_TOAST} flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl border text-sm font-medium bg-emerald-50 dark:bg-emerald-950/90 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 animate-in fade-in slide-in-from-bottom-4`}>
+        <div className={`fixed bottom-6 right-6 ${Z_TOAST} print:hidden flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl border text-sm font-medium bg-emerald-50 dark:bg-emerald-950/90 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 animate-in fade-in slide-in-from-bottom-4`}>
           <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           <span>{localToast.text}</span>
         </div>,

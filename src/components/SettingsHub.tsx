@@ -51,6 +51,7 @@ import { clearAllLocalStores } from '../services/db';
 import { backfillMissingWorkspaceIds } from '../utils/migration';
 import { serializeCsv } from '../utils/csvExport';
 import { downloadCsvFile } from '../utils/download';
+import { escapeHtml, printSafeHtmlDocument } from '../utils/safePrintHtml';
 import {
   formatPattern,
   getWorkspaceSequenceCounters,
@@ -665,40 +666,52 @@ export default function SettingsHub({
   };
 
   const handleExportAuditPdf = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert('Please allow popups to generate the printable PDF report.');
+    if (filteredAuditLogs.length === 0) {
+      if (triggerToast) triggerToast('No audit trail records match the current filters to print.', 'info');
       return;
     }
 
-    const rowsHtml = filteredAuditLogs
-      .slice(0, 500)
+    const PRINT_ROW_LIMIT = 500;
+    const totalCount = filteredAuditLogs.length;
+    const displayLogs = filteredAuditLogs.slice(0, PRINT_ROW_LIMIT);
+    const isTruncated = totalCount > PRINT_ROW_LIMIT;
+
+    const rowsHtml = displayLogs
       .map(
         (log) => `
       <tr>
-        <td style="font-family: monospace; font-size: 10px; white-space: nowrap;">${log.timestamp ? new Date(log.timestamp).toLocaleString() : '-'}</td>
-        <td><strong>${log.changed_by_name || 'System'}</strong><br/><span style="color: #64748b; font-size: 10px;">${log.changed_by_email || ''}</span></td>
+        <td style="font-family: monospace; font-size: 10px; white-space: nowrap;">${escapeHtml(log.timestamp ? new Date(log.timestamp).toLocaleString() : '-')}</td>
+        <td><strong>${escapeHtml(log.changed_by_name || 'System')}</strong><br/><span style="color: #64748b; font-size: 10px;">${escapeHtml(log.changed_by_email || '')}</span></td>
         <td>
           <span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; text-transform: uppercase; background: ${
             log.action === 'create' ? '#dcfce7; color: #15803d;' : log.action === 'delete' ? '#ffe4e6; color: #be123c;' : '#e0f2fe; color: #0369a1;'
           }">
-            ${log.action}
+            ${escapeHtml(log.action || '')}
           </span>
         </td>
-        <td style="font-family: monospace; font-size: 10px;">${(log.entity_type || '').toUpperCase()}</td>
-        <td><strong>${log.entity_title || log.document_id || ''}</strong></td>
-        <td style="color: #475569; font-size: 11px;">${log.details || ''}</td>
+        <td style="font-family: monospace; font-size: 10px;">${escapeHtml((log.entity_type || '').toUpperCase())}</td>
+        <td><strong>${escapeHtml(log.entity_title || log.document_id || '')}</strong></td>
+        <td style="color: #475569; font-size: 11px;">${escapeHtml(log.details || '')}</td>
       </tr>
     `
       )
       .join('');
 
+    const workspaceLabel = activeWorkspace?.name || 'Default Workspace';
+    const generatedAt = new Date().toLocaleString();
+    const truncationBannerHtml = isTruncated
+      ? `<div style="margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 11px; font-weight: 700;">Showing first ${PRINT_ROW_LIMIT} of ${escapeHtml(totalCount)} records — export CSV for the complete audit trail.</div>`
+      : '';
+
     const htmlContent = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>System Audit Log Report - ${activeWorkspace?.name || 'OmniSuite'}</title>
+          <meta charset="utf-8" />
+          <title>System Audit Log Report - ${escapeHtml(activeWorkspace?.name || 'OmniSuite')}</title>
           <style>
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            @page { size: A4 portrait; margin: 12mm 10mm; }
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; padding: 24px; margin: 0; }
             .header { border-bottom: 2px solid #2563eb; padding-bottom: 16px; margin-bottom: 20px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
             .title { font-size: 20px; font-weight: 800; color: #0f172a; margin: 0; }
@@ -706,6 +719,7 @@ export default function SettingsHub({
             table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 11px; }
             th { background: #0f172a; color: #ffffff; text-align: left; padding: 8px 10px; font-weight: 700; font-size: 11px; }
             td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; color: #1e293b; vertical-align: top; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
             tr:nth-child(even) { background: #f8fafc; }
             .footer { margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 12px; font-size: 10px; color: #94a3b8; text-align: center; }
             @media print { body { padding: 0; } }
@@ -714,15 +728,19 @@ export default function SettingsHub({
         <body>
           <div class="header">
             <div>
-              <h1 class="title">System Audit Log & Activity Trail</h1>
+              <h1 class="title">System Audit Log &amp; Activity Trail</h1>
               <div class="subtitle">
-                Workspace: <strong>${activeWorkspace?.name || 'Default Workspace'}</strong> | Generated on ${new Date().toLocaleString()}
+                Workspace: <strong>${escapeHtml(workspaceLabel)}</strong> | Generated on ${escapeHtml(generatedAt)}
               </div>
             </div>
             <div style="text-align: right;">
-              <div style="font-size: 11px; color: #475569; font-weight: 700;">Total Records: ${filteredAuditLogs.length}</div>
+              <div style="font-size: 11px; color: #475569; font-weight: 700;">
+                ${isTruncated ? `Showing ${PRINT_ROW_LIMIT} of ${escapeHtml(totalCount)} Records` : `Total Records: ${escapeHtml(totalCount)}`}
+              </div>
             </div>
           </div>
+
+          ${truncationBannerHtml}
 
           <table>
             <thead>
@@ -732,32 +750,28 @@ export default function SettingsHub({
                 <th>Action</th>
                 <th>Entity</th>
                 <th>Document / Title</th>
-                <th>Details & Description</th>
+                <th>Details &amp; Description</th>
               </tr>
             </thead>
             <tbody>
-              ${rowsHtml || '<tr><td colspan="6" style="text-align:center; padding: 20px; color: #94a3b8;">No audit logs captured.</td></tr>'}
+              ${rowsHtml}
             </tbody>
           </table>
 
           <div class="footer">
-            OmniSuite Security & Audit Log System Report • Confidential
+            OmniSuite Security &amp; Audit Log System Report &bull; Confidential
           </div>
-
-          <script>
-            window.onload = function() {
-              setTimeout(function() {
-                window.print();
-              }, 300);
-            };
-          </script>
         </body>
       </html>
     `;
 
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    if (triggerToast) triggerToast('Audit log PDF printable report opened', 'info');
+    printSafeHtmlDocument(htmlContent, {
+      title: `System_Audit_Trail_${new Date().toISOString().slice(0, 10)}`,
+      onError: (msg) => {
+        if (triggerToast) triggerToast(msg, 'error');
+      }
+    });
+    if (triggerToast) triggerToast('Audit log printable report ready', 'info');
   };
 
   const handleTestApiKey = async () => {

@@ -48,9 +48,19 @@ input, select, textarea {
 }
 
 @media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   @page {
     size: A4 portrait;
     margin: 0 !important;
+  }
+
+  @page sas-report {
+    size: A4 portrait;
+    margin: 12mm 10mm !important;
   }
 
   /* 1. Unclip outer app ancestors so layout flows naturally into the print engine without breaking bounded A4 quotation sheets */
@@ -90,6 +100,7 @@ input, select, textarea {
   }
 
   /* 3. Clean full-width A4 layout when printing a standalone modal sheet (e.g. 3-Way Match Bill Summary) */
+  body:has(.printable-modal-root) > :not(#root),
   body:has(.printable-modal-root) #root > div > aside,
   body:has(.printable-modal-root) #root > div > main > header,
   body:has(.printable-modal-root) #root > div > main > div > *:not(.printable-modal-root) {
@@ -111,6 +122,22 @@ input, select, textarea {
     max-height: none !important;
     box-shadow: none !important;
     border: none !important;
+  }
+
+  /* 4. Portal-isolated executive & directory reports (eliminates trailing blank pages from #root) */
+  body:has(.sas-print-portal) > :not(.sas-print-portal) {
+    display: none !important;
+  }
+
+  .sas-print-portal {
+    page: sas-report;
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
   }
 }
 
