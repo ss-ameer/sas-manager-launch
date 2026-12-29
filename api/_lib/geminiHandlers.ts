@@ -301,11 +301,60 @@ export class GeminiDeadlineError extends Error {
 }
 
 export const DEFAULT_PER_ATTEMPT_TIMEOUT_MS = 22_000;
+export const DEFAULT_DEEP_MODEL_TIMEOUT_MS = 35_000;
 export const DEFAULT_OVERALL_DEADLINE_MS = 50_000;
+const FALLBACK_RESERVE_MS = 10_000;
+
+export function isDeepReasoningGeminiModel(modelName: string): boolean {
+  const m = String(modelName || "").toLowerCase().trim();
+  return (
+    m === "gemini-4-hydrogen" ||
+    m.startsWith("gemini-4-hydrogen-") ||
+    m === "gemini-4-neon" ||
+    m.startsWith("gemini-4-neon-") ||
+    m === "gemini-4-carbon" ||
+    m.startsWith("gemini-4-carbon-")
+  );
+}
+
+/**
+ * Computes the effective per-attempt timeout for a model within the remaining overall deadline.
+ * Deep-reasoning frontier models (e.g. `gemini-4-hydrogen`) routinely need 25–34s on dense PDFs,
+ * so they receive up to `deepModelTimeoutMs` (default 35s) while reserving 10s for a fast fallback
+ * model (`gemini-3.5-flash-lite`) whenever one remains in the cascade.
+ */
+export function resolveModelAttemptTimeoutMs(
+  modelName: string,
+  basePerAttemptTimeoutMs: number,
+  remainingOverallMs: number,
+  hasFallbackRemaining: boolean,
+  deepModelTimeoutMs: number = DEFAULT_DEEP_MODEL_TIMEOUT_MS
+): number {
+  const safeRemaining = Math.max(100, remainingOverallMs);
+  const useDeepBudget =
+    isDeepReasoningGeminiModel(modelName) &&
+    basePerAttemptTimeoutMs >= DEFAULT_PER_ATTEMPT_TIMEOUT_MS;
+
+  if (!useDeepBudget) {
+    return Math.min(basePerAttemptTimeoutMs, safeRemaining);
+  }
+
+  const maxWithReserve =
+    hasFallbackRemaining && safeRemaining > FALLBACK_RESERVE_MS + 8_000
+      ? safeRemaining - FALLBACK_RESERVE_MS
+      : safeRemaining;
+
+  return Math.max(
+    100,
+    Math.min(Math.max(basePerAttemptTimeoutMs, deepModelTimeoutMs), maxWithReserve)
+  );
+}
 
 export interface RetryFallbackOptions {
-  /** Maximum duration for a single model invocation before failing over (default 22,000ms). */
+  /** Maximum duration for a single fast-model invocation before failing over (default 22,000ms). */
   perAttemptTimeoutMs?: number;
+  /** Maximum duration for a deep-reasoning model invocation such as gemini-4-hydrogen (default 35,000ms). */
+  deepModelTimeoutMs?: number;
   /** Maximum total wall-clock budget for the entire cascade (default 50,000ms, safely under Vercel's 60s gateway). */
   overallDeadlineMs?: number;
   /** Request start timestamp (`Date.now()`) used to measure remaining overall deadline. */
@@ -424,7 +473,20 @@ export async function retryWithBackoffAndFallback<T>(
       throw lastError || new Error("503 UNAVAILABLE: All Gemini models in cascade are overloaded.");
     }
 
-    const effectiveAttemptTimeoutMs = Math.min(perAttemptTimeoutMs, remainingOverallMs);
+    const hasFallbackRemaining =
+      attempt + 1 < maxAttempts &&
+      pool.some(
+        (m) =>
+          m !== currentModel &&
+          (overloadAttemptsByModel.get(m) || 0) < maxOverloadAttemptsPerModel
+      );
+    const effectiveAttemptTimeoutMs = resolveModelAttemptTimeoutMs(
+      currentModel,
+      perAttemptTimeoutMs,
+      remainingOverallMs,
+      hasFallbackRemaining,
+      options?.deepModelTimeoutMs ?? DEFAULT_DEEP_MODEL_TIMEOUT_MS
+    );
     try {
       return await runWithAttemptTimeout(fn, currentModel, effectiveAttemptTimeoutMs);
     } catch (error: any) {
@@ -515,10 +577,10 @@ export async function retryWithBackoffAndFallback<T>(
           ? Math.min(delayMs, 100)
           : Math.min(delayMs, 1000);
 
-      console.warn(
+      console.log(
         `[retryWithBackoff] Recoverable error on "${currentModel}" (attempt ${attempt}/${maxAttempts}). Switching to fallback model "${nextModelPreview}"${
           waitMs > 0 ? ` and retrying in ${waitMs}ms` : " immediately"
-        }... Error: ${errMsg}`
+        }... Reason: ${errMsg}`
       );
       if (waitMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
@@ -878,7 +940,7 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
 
     geminiApiTime = Date.now() - apiCallStart;
     if (jsonRepaired) {
-      console.warn(
+      console.log(
         `[5/5] Repaired truncated/malformed JSON returned by "${usedModel}" so extracted fields were preserved.`
       );
     }
@@ -1272,7 +1334,7 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
         const rawText = (response.text || "").trim();
         const parsed = parseAndRepairGeminiJson<Record<string, any>>(rawText);
         if (parsed.repaired) {
-          console.warn(
+          console.log(
             `[extract-catalog-products] Repaired truncated/malformed JSON returned by "${modelName}".`
           );
         }
