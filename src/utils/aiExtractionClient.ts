@@ -151,10 +151,13 @@ export async function extractEnquiryClientSide(
     } catch {
       // ignore non-JSON responses
     }
-    throw new Error(
-      errPayload?.error ||
-        `AI extraction failed (HTTP ${serverRes.status}). Please check your Gemini API configuration.`
-    );
+    const fallbackMsg =
+      serverRes.status === 504
+        ? 'AI extraction timed out while Gemini models were overloaded (HTTP 504). Please click Retry.'
+        : serverRes.status === 503
+        ? 'Gemini AI models are currently experiencing high demand (HTTP 503). Please wait a moment and click Retry.'
+        : `AI extraction failed (HTTP ${serverRes.status}). Please check your Gemini API configuration.`;
+    throw new Error(errPayload?.error || fallbackMsg);
   }
 
   const serverData = await serverRes.json();

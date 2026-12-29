@@ -274,32 +274,168 @@ class RequestAbortedError extends Error {
   }
 }
 
+export class GeminiAttemptTimeoutError extends Error {
+  status = 504;
+  modelName: string;
+  timeoutMs: number;
+  constructor(modelName: string, timeoutMs: number) {
+    super(`Gemini model "${modelName}" timed out after ${Math.round(timeoutMs / 1000)}s`);
+    this.name = "GeminiAttemptTimeoutError";
+    this.modelName = modelName;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export class GeminiDeadlineError extends Error {
+  status = 504;
+  deadlineMs: number;
+  constructor(deadlineMs: number, lastErrorMessage?: string) {
+    super(
+      lastErrorMessage
+        ? `AI request reached the ${Math.round(deadlineMs / 1000)}s server deadline (${lastErrorMessage})`
+        : `AI request reached the ${Math.round(deadlineMs / 1000)}s server deadline`
+    );
+    this.name = "GeminiDeadlineError";
+    this.deadlineMs = deadlineMs;
+  }
+}
+
+export const DEFAULT_PER_ATTEMPT_TIMEOUT_MS = 22_000;
+export const DEFAULT_OVERALL_DEADLINE_MS = 50_000;
+
+export interface RetryFallbackOptions {
+  /** Maximum duration for a single model invocation before failing over (default 22,000ms). */
+  perAttemptTimeoutMs?: number;
+  /** Maximum total wall-clock budget for the entire cascade (default 50,000ms, safely under Vercel's 60s gateway). */
+  overallDeadlineMs?: number;
+  /** Request start timestamp (`Date.now()`) used to measure remaining overall deadline. */
+  startedAt?: number;
+  /** Maximum total attempts allowed on any single model after a 503/high-demand/timeout (default 2 = initial + max 1 retry). */
+  maxOverloadAttemptsPerModel?: number;
+}
+
+function is503OrOverloadError(error: any, errMsg: string, errStatus: any): boolean {
+  const lower = errMsg.toLowerCase();
+  return (
+    errStatus === 503 ||
+    error?.name === "GeminiAttemptTimeoutError" ||
+    errMsg.includes("503") ||
+    errMsg.includes("UNAVAILABLE") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
+    lower.includes("service unavailable")
+  );
+}
+
+async function runWithAttemptTimeout<T>(
+  fn: (modelName: string, attemptSignal?: AbortSignal) => Promise<T>,
+  modelName: string,
+  timeoutMs: number
+): Promise<T> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race<T>([
+      fn(modelName, controller?.signal),
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          try {
+            controller?.abort();
+          } catch {
+            // ignore abort errors
+          }
+          reject(new GeminiAttemptTimeoutError(modelName, timeoutMs));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /**
- * Exponential backoff retries on transient/unavailable errors with model rotation pool support
- * and client-abort short-circuiting.
+ * Fast model-cascade failover & backoff helper with:
+ * - Immediate failover (zero exponential backoff) on 503 UNAVAILABLE / high-demand / attempt timeouts
+ * - Strict cap on retries per overloaded model (max 1 retry per model for 503)
+ * - Per-attempt timeout (default 22s) and overall handler deadline (default 50s)
+ * - Client-abort short-circuiting
  */
 export async function retryWithBackoffAndFallback<T>(
-  fn: (modelName: string) => Promise<T>,
+  fn: (modelName: string, attemptSignal?: AbortSignal) => Promise<T>,
   modelsPool: string[] = [...DEFAULT_MODEL_CASCADE],
   retries = modelsPool.length,
   delayMs = 400,
-  isAborted?: () => boolean
+  isAborted?: () => boolean,
+  options?: RetryFallbackOptions
 ): Promise<T> {
+  const pool =
+    Array.isArray(modelsPool) && modelsPool.length > 0
+      ? Array.from(new Set(modelsPool))
+      : [...DEFAULT_MODEL_CASCADE];
+  const maxAttempts = Math.max(1, retries);
+  const perAttemptTimeoutMs = Math.max(
+    100,
+    options?.perAttemptTimeoutMs ?? DEFAULT_PER_ATTEMPT_TIMEOUT_MS
+  );
+  const overallDeadlineMs = Math.max(
+    perAttemptTimeoutMs,
+    options?.overallDeadlineMs ?? DEFAULT_OVERALL_DEADLINE_MS
+  );
+  const startedAt = options?.startedAt ?? Date.now();
+  const overallDeadlineAt = startedAt + overallDeadlineMs;
+  // Max 1 retry per model on 503 overload (2 total attempts max even if caller passes a large retry budget)
+  const maxOverloadAttemptsPerModel = Math.max(
+    1,
+    Math.min(2, options?.maxOverloadAttemptsPerModel ?? 2)
+  );
+
+  const overloadAttemptsByModel = new Map<string, number>();
   let attempt = 0;
+  let poolCursor = 0;
+  let lastError: any = null;
+
+  const pickNextEligibleModel = (): string | null => {
+    for (let offset = 0; offset < pool.length; offset++) {
+      const idx = (poolCursor + offset) % pool.length;
+      const candidate = pool[idx];
+      const priorOverloadHits = overloadAttemptsByModel.get(candidate) || 0;
+      if (priorOverloadHits < maxOverloadAttemptsPerModel) {
+        poolCursor = (idx + 1) % pool.length;
+        return candidate;
+      }
+    }
+    return null;
+  };
+
   while (true) {
     if (isAborted?.()) {
       throw new RequestAbortedError();
     }
-    const currentModel = modelsPool[attempt % modelsPool.length];
+
+    const remainingOverallMs = overallDeadlineAt - Date.now();
+    if (remainingOverallMs <= 0) {
+      throw new GeminiDeadlineError(overallDeadlineMs, lastError?.message);
+    }
+
+    const currentModel = pickNextEligibleModel();
+    if (!currentModel) {
+      throw lastError || new Error("503 UNAVAILABLE: All Gemini models in cascade are overloaded.");
+    }
+
+    const effectiveAttemptTimeoutMs = Math.min(perAttemptTimeoutMs, remainingOverallMs);
     try {
-      return await fn(currentModel);
+      return await runWithAttemptTimeout(fn, currentModel, effectiveAttemptTimeoutMs);
     } catch (error: any) {
       if (isAborted?.()) {
         throw new RequestAbortedError();
       }
+      lastError = error;
       attempt++;
       const errMsg = String(error?.message || "");
       const errStatus = error?.status || error?.code;
+
       const isAuthError =
         errStatus === 401 ||
         errStatus === 403 ||
@@ -329,31 +465,69 @@ export async function retryWithBackoffAndFallback<T>(
       const isMalformedJson =
         error instanceof SyntaxError || error?.name === "SyntaxError";
 
+      const isOverloadOrTimeout = is503OrOverloadError(error, errMsg, errStatus);
+
+      if (isOverloadOrTimeout) {
+        overloadAttemptsByModel.set(
+          currentModel,
+          (overloadAttemptsByModel.get(currentModel) || 0) + 1
+        );
+      }
+
       const isTransient =
         isNotFound ||
         isMalformedJson ||
-        errMsg.includes("503") ||
+        isOverloadOrTimeout ||
         errMsg.includes("429") ||
-        errMsg.includes("UNAVAILABLE") ||
-        errMsg.includes("high demand") ||
-        errStatus === 503 ||
         errStatus === 429;
 
-      if (attempt >= retries || !isTransient) {
+      if (attempt >= maxAttempts || !isTransient) {
+        if (error instanceof GeminiAttemptTimeoutError) {
+          throw new GeminiDeadlineError(overallDeadlineMs, error.message);
+        }
         throw error;
       }
 
-      const nextModel = modelsPool[attempt % modelsPool.length];
-      const waitMs = isNotFound || isMalformedJson ? Math.min(delayMs, 100) : delayMs;
-      console.warn(
-        `[retryWithBackoff] Recoverable error on "${currentModel}" (attempt ${attempt}/${retries}). Switching to fallback model "${nextModel}" and retrying in ${waitMs}ms... Error: ${errMsg}`
-      );
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-      if (isAborted?.()) {
-        throw new RequestAbortedError();
+      // Check remaining overall budget before scheduling another model attempt
+      const remainingAfterAttemptMs = overallDeadlineAt - Date.now();
+      if (remainingAfterAttemptMs < Math.min(1500, perAttemptTimeoutMs)) {
+        throw new GeminiDeadlineError(overallDeadlineMs, errMsg);
       }
-      if (!isNotFound && !isMalformedJson) {
-        delayMs *= 2;
+
+      // Peek whether any eligible model remains
+      const hasEligibleNext = pool.some(
+        (m) => (overloadAttemptsByModel.get(m) || 0) < maxOverloadAttemptsPerModel
+      );
+      if (!hasEligibleNext) {
+        throw error;
+      }
+
+      const nextModelPreview = pool[poolCursor % pool.length];
+      // Fail over IMMEDIATELY (0ms sleep) on 503/high-demand/timeout when moving to a different model;
+      // use a minimal wait only for single-model 503 retry or 404/SyntaxError/429.
+      const isSwitchingModels = nextModelPreview !== currentModel;
+      const waitMs =
+        isOverloadOrTimeout && isSwitchingModels
+          ? 0
+          : isOverloadOrTimeout
+          ? Math.min(delayMs, 150)
+          : isNotFound || isMalformedJson
+          ? Math.min(delayMs, 100)
+          : Math.min(delayMs, 1000);
+
+      console.warn(
+        `[retryWithBackoff] Recoverable error on "${currentModel}" (attempt ${attempt}/${maxAttempts}). Switching to fallback model "${nextModelPreview}"${
+          waitMs > 0 ? ` and retrying in ${waitMs}ms` : " immediately"
+        }... Error: ${errMsg}`
+      );
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        if (isAborted?.()) {
+          throw new RequestAbortedError();
+        }
+      }
+      if (!isNotFound && !isMalformedJson && !isOverloadOrTimeout) {
+        delayMs = Math.min(delayMs * 2, 1600);
       }
     }
   }
@@ -665,7 +839,7 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
     let jsonRepaired = false;
 
     const parsedData = await retryWithBackoffAndFallback(
-      async (modelName) => {
+      async (modelName, attemptSignal) => {
         usedModel = modelName;
         const generationConfig = buildCompatibleGenerationConfig(modelName, normalizedScanMode);
         const response = await ai.models.generateContent({
@@ -679,6 +853,7 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
           config: {
             systemInstruction,
             ...generationConfig,
+            ...(attemptSignal ? { abortSignal: attemptSignal } : {}),
           },
         });
         const rawText = (response.text || "").trim();
@@ -689,7 +864,12 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
       modelsPool,
       modelsPool.length,
       400,
-      abortTracker.isAborted
+      abortTracker.isAborted,
+      {
+        perAttemptTimeoutMs: DEFAULT_PER_ATTEMPT_TIMEOUT_MS,
+        overallDeadlineMs: DEFAULT_OVERALL_DEADLINE_MS,
+        startedAt: requestStartTime,
+      }
     );
 
     if (abortTracker.isAborted()) {
@@ -778,6 +958,19 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
       errMsg.includes("billing") ||
       errMsg.includes("depleted");
 
+    const isTimeoutError =
+      error instanceof GeminiDeadlineError ||
+      error instanceof GeminiAttemptTimeoutError ||
+      error?.name === "GeminiDeadlineError" ||
+      error?.name === "GeminiAttemptTimeoutError";
+
+    const isOverloadedError =
+      isTimeoutError ||
+      errStatus === 503 ||
+      errMsg.includes("503") ||
+      errMsg.includes("high demand") ||
+      errMsg.includes("UNAVAILABLE");
+
     let statusCode = 500;
     let userFriendlyMessage = "Failed to extract enquiry details.";
 
@@ -791,13 +984,16 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
       userFriendlyMessage =
         "Gemini API quota or prepayment credits depleted (429 Rate Limit/Quota). Please enter your personal Gemini API key in Settings, or use Smart Paste (100% free & offline).";
       console.warn(`[geminiHandlers] Gemini API quota / credits depleted (429/RESOURCE_EXHAUSTED).`);
-    } else if (
-      errMsg.includes("503") ||
-      errMsg.includes("high demand") ||
-      errMsg.includes("UNAVAILABLE")
-    ) {
+    } else if (isTimeoutError) {
+      statusCode = 504;
       userFriendlyMessage =
-        "The Gemini AI model is currently experiencing high demand. Please wait a moment and try clicking Autofill again.";
+        "Gemini AI timed out while upstream models were overloaded (504). Please wait a moment and click Retry.";
+      console.warn(`[geminiHandlers] Gemini extraction reached server deadline after ${totalElapsedTime}ms: ${errMsg}`);
+    } else if (isOverloadedError) {
+      statusCode = 503;
+      userFriendlyMessage =
+        "The Gemini AI models are currently experiencing high demand (503). Please wait a moment and click Retry.";
+      console.warn(`[geminiHandlers] All Gemini cascade models returned 503/high demand after ${totalElapsedTime}ms.`);
     } else {
       userFriendlyMessage = error?.message || userFriendlyMessage;
       console.error(`\n=== [AI EXTRACTION DIAGNOSTIC ERROR] ===`);
@@ -810,6 +1006,8 @@ export const handleExtractEnquiry: GeminiRouteHandler = async (req, res) => {
       error: userFriendlyMessage,
       isAuthError,
       isQuotaError,
+      isTimeoutError,
+      isOverloadedError,
       __performance: {
         filePrepareTimeMs: filePrepareTime,
         geminiApiTimeMs: geminiApiTime,
@@ -895,11 +1093,13 @@ Rules for the message:
       return res.status(400).json({ error: "Invalid action specified." });
     }
 
+    const requestStartTime = Date.now();
     const defaultPool = [...DEFAULT_MODEL_CASCADE];
     const response = await retryWithBackoffAndFallback(
-      (modelName) => {
+      (modelName, attemptSignal) => {
         const config: Record<string, any> = {
           maxOutputTokens: 2048,
+          ...(attemptSignal ? { abortSignal: attemptSignal } : {}),
         };
         if (modelName === "gemini-helium" || modelName.startsWith("gemini-4-")) {
           config.thinkingConfig = { thinkingLevel: "LOW" };
@@ -913,7 +1113,12 @@ Rules for the message:
       defaultPool,
       defaultPool.length,
       400,
-      abortTracker.isAborted
+      abortTracker.isAborted,
+      {
+        perAttemptTimeoutMs: 18_000,
+        overallDeadlineMs: 45_000,
+        startedAt: requestStartTime,
+      }
     );
 
     if (abortTracker.isAborted()) return;
@@ -937,16 +1142,31 @@ Rules for the message:
       errMsg.includes("429") ||
       errMsg.includes("Quota") ||
       errMsg.includes("RESOURCE_EXHAUSTED");
+    const isTimeoutError =
+      error instanceof GeminiDeadlineError ||
+      error instanceof GeminiAttemptTimeoutError ||
+      error?.name === "GeminiDeadlineError" ||
+      error?.name === "GeminiAttemptTimeoutError";
+    const isOverloadedError =
+      isTimeoutError || error?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE");
 
-    return res.status(isAuthError ? 401 : isQuotaError ? 429 : 500).json({
-      error: isAuthError
-        ? "Gemini API key is invalid or missing."
-        : isQuotaError
-        ? "Gemini API quota exceeded. Please configure a personal API key."
-        : errMsg,
-      isAuthError,
-      isQuotaError,
-    });
+    return res
+      .status(isAuthError ? 401 : isQuotaError ? 429 : isTimeoutError ? 504 : isOverloadedError ? 503 : 500)
+      .json({
+        error: isAuthError
+          ? "Gemini API key is invalid or missing."
+          : isQuotaError
+          ? "Gemini API quota exceeded. Please configure a personal API key."
+          : isTimeoutError
+          ? "AI Assist timed out while Gemini models were overloaded. Please retry."
+          : isOverloadedError
+          ? "Gemini AI models are currently busy (503). Please retry in a moment."
+          : errMsg,
+        isAuthError,
+        isQuotaError,
+        isTimeoutError,
+        isOverloadedError,
+      });
   } finally {
     abortTracker.cleanup();
   }
@@ -1029,9 +1249,10 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
       )
     );
 
+    const catalogStartTime = Date.now();
     let usedModel = modelsPool[0];
     const parsedData = await retryWithBackoffAndFallback(
-      async (modelName) => {
+      async (modelName, attemptSignal) => {
         usedModel = modelName;
         const generationConfig = buildCompatibleGenerationConfig(modelName, normalizedScanMode);
         const response = await ai.models.generateContent({
@@ -1045,6 +1266,7 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
           config: {
             systemInstruction,
             ...generationConfig,
+            ...(attemptSignal ? { abortSignal: attemptSignal } : {}),
           },
         });
         const rawText = (response.text || "").trim();
@@ -1059,7 +1281,12 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
       modelsPool,
       modelsPool.length,
       400,
-      abortTracker.isAborted
+      abortTracker.isAborted,
+      {
+        perAttemptTimeoutMs: DEFAULT_PER_ATTEMPT_TIMEOUT_MS,
+        overallDeadlineMs: DEFAULT_OVERALL_DEADLINE_MS,
+        startedAt: catalogStartTime,
+      }
     );
 
     if (abortTracker.isAborted()) return;
@@ -1085,12 +1312,27 @@ export const handleExtractCatalogProducts: GeminiRouteHandler = async (req, res)
       errMsg.includes("429") ||
       errMsg.includes("Quota") ||
       errMsg.includes("RESOURCE_EXHAUSTED");
+    const isTimeoutError =
+      error instanceof GeminiDeadlineError ||
+      error instanceof GeminiAttemptTimeoutError ||
+      error?.name === "GeminiDeadlineError" ||
+      error?.name === "GeminiAttemptTimeoutError";
+    const isOverloadedError =
+      isTimeoutError || error?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE");
 
-    return res.status(isAuthError ? 401 : isQuotaError ? 429 : 500).json({
-      error: errMsg,
-      isAuthError,
-      isQuotaError,
-    });
+    return res
+      .status(isAuthError ? 401 : isQuotaError ? 429 : isTimeoutError ? 504 : isOverloadedError ? 503 : 500)
+      .json({
+        error: isTimeoutError
+          ? "Catalog AI extraction timed out while upstream models were overloaded. Please retry."
+          : isOverloadedError
+          ? "Gemini AI models are experiencing high demand (503). Please retry in a moment."
+          : errMsg,
+        isAuthError,
+        isQuotaError,
+        isTimeoutError,
+        isOverloadedError,
+      });
   } finally {
     abortTracker.cleanup();
   }
@@ -1119,10 +1361,11 @@ export const handleHealthCheck: GeminiRouteHandler = async (req, res) => {
 
     let connectedModel = healthModelsPool[0];
     const response = await retryWithBackoffAndFallback(
-      (modelName) => {
+      (modelName, attemptSignal) => {
         connectedModel = modelName;
         const config: Record<string, any> = {
           maxOutputTokens: 256,
+          ...(attemptSignal ? { abortSignal: attemptSignal } : {}),
         };
         if (modelName === "gemini-helium") {
           config.thinkingConfig = { thinkingLevel: "MINIMAL" };
@@ -1138,7 +1381,12 @@ export const handleHealthCheck: GeminiRouteHandler = async (req, res) => {
       healthModelsPool,
       healthModelsPool.length,
       400,
-      abortTracker.isAborted
+      abortTracker.isAborted,
+      {
+        perAttemptTimeoutMs: 12_000,
+        overallDeadlineMs: 30_000,
+        startedAt: startTime,
+      }
     );
 
     if (abortTracker.isAborted()) return;
@@ -1176,14 +1424,25 @@ export const handleHealthCheck: GeminiRouteHandler = async (req, res) => {
       errMsg.includes("429") ||
       errMsg.includes("Quota") ||
       errMsg.includes("RESOURCE_EXHAUSTED");
+    const isTimeoutError =
+      error instanceof GeminiDeadlineError ||
+      error instanceof GeminiAttemptTimeoutError ||
+      error?.name === "GeminiDeadlineError" ||
+      error?.name === "GeminiAttemptTimeoutError";
+    const isOverloadedError =
+      isTimeoutError || error?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE");
 
-    return res.status(isAuthError ? 401 : isQuotaError ? 429 : 500).json({
-      ok: false,
-      error: errMsg,
-      isAuthError,
-      isQuotaError,
-      latencyMs,
-    });
+    return res
+      .status(isAuthError ? 401 : isQuotaError ? 429 : isTimeoutError ? 504 : isOverloadedError ? 503 : 500)
+      .json({
+        ok: false,
+        error: errMsg,
+        isAuthError,
+        isQuotaError,
+        isTimeoutError,
+        isOverloadedError,
+        latencyMs,
+      });
   } finally {
     abortTracker.cleanup();
   }

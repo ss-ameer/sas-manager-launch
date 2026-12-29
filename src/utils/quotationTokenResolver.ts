@@ -784,7 +784,11 @@ const TOKEN_ALIAS_MAP: Record<string, string> = {
   vat: 'vat_amount',
   vat_rate: 'tax_rate',
   vat_mode: 'vat_mode',
+  vat_mode_label: 'vat_mode',
+  vat_label: 'vat_mode',
   tax_mode: 'vat_mode',
+  tax_mode_label: 'vat_mode',
+  tax_label: 'vat_mode',
   remarks: 'remarks',
   custom_notes: 'remarks',
   commercial_remarks: 'remarks',
@@ -1813,6 +1817,19 @@ const MUSTACHE_TOKEN_REGEX = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g;
  * - Email addresses (`sales@aventura.ae`, `info@client_name.com`) are never touched.
  * - Unknown `@typos` are left intact so they can be highlighted in preview and flagged before print.
  */
+/**
+ * Strips stray trailing `label` / `_label` artifacts after resolved VAT mode strings
+ * (e.g. "5% Standard VAT label" or "5% Standard VAT_label" caused by legacy `@vat_mode_label`
+ * or `@vat_mode label` template strings).
+ */
+export function cleanStrayVatModeLabelSuffix(text: string): string {
+  if (!text) return text;
+  return text.replace(
+    /(\b(?:\d+(?:\.\d+)?%\s+)?(?:Standard\s+VAT|VAT\s+Inclusive\s*\([^)]+\)|VAT\s+Excluded\s*\([^)]+\)|Zero-Rated\s*\/\s*Tax\s+Exempt\s*\([^)]+\)))[\s_]+label\b/gi,
+    '$1'
+  );
+}
+
 export function resolveQuotationTokens(
   text: string | undefined | null,
   ctx?: QuotationTokenContext | null,
@@ -1820,7 +1837,9 @@ export function resolveQuotationTokens(
 ): string {
   if (!text) return '';
   const raw = String(text);
-  if (!raw.includes('@') && !raw.includes('{{')) return raw;
+  if (!raw.includes('@') && !raw.includes('{{')) {
+    return cleanStrayVatModeLabelSuffix(raw);
+  }
 
   const emptyFallback = options?.emptyFallback ?? '';
   const safeCtx = (ctx || {}) as QuotationTokenContext;
@@ -1873,7 +1892,7 @@ export function resolveQuotationTokens(
     }
   );
 
-  return cleanDanglingSeparators(output);
+  return cleanStrayVatModeLabelSuffix(cleanDanglingSeparators(output));
 }
 
 export const MAX_PDF_FILENAME_LENGTH = 120;

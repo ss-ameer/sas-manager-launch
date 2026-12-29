@@ -43,8 +43,31 @@ export interface MultiPartSectionsSummary {
 
 const LEADING_BRACKET_TAG_RE = /^\s*\[([^\[\]]{1,120})\]/;
 const WRAPPED_BRACKET_RE = /^\s*\[([^\[\]]{1,120})\]\s*$/;
+const OPTIONAL_BRACKET_TAG_RE =
+  /^(?:opt\.?|optional(?:\s*\/\s*add-?on)?|add-?on|elective|recommended\s+spares?)$/i;
 const FALLBACK_UNTAGGED_SECTION_LABEL = 'General / Other Scope';
 const FALLBACK_UNTAGGED_SECTION_KEY = '__untagged_general_scope__';
+
+/**
+ * Returns true ONLY for competing named commercial option groups (e.g. "Option A",
+ * "Option B", "Option 1", "Option-A", "Option B — Premium") and strictly FALSE for
+ * standalone optional/add-on tags ("Optional", "Optional / Add-On", "Add-On", "Default / Included").
+ */
+export function isNamedOptionGroup(rawOpt?: string | null): boolean {
+  const opt = String(rawOpt || '').trim();
+  if (!opt) return false;
+  const lower = opt.toLowerCase();
+  if (
+    lower.startsWith('optional') ||
+    lower.includes('optional') ||
+    lower.includes('add-on') ||
+    lower === 'default / included' ||
+    lower === 'baseline / all'
+  ) {
+    return false;
+  }
+  return /^option(?:\s+|-|#)?(?:[a-z](?:\b|[\s\-–—:(\/])|[0-9]+(?:\b|[\s\-–—:(\/]))/i.test(opt);
+}
 
 function roundCurrency(val: number): number {
   if (!Number.isFinite(val)) return 0;
@@ -55,6 +78,7 @@ function roundCurrency(val: number): number {
  * Resolves a line item's clean section/part label:
  * 1. Explicit `item.section?.trim()` (unwrapping optional surrounding `[...]` brackets)
  * 2. Fallback to a leading `[Section Name]` tag on `item.item_name` or `item.description`
+ *    (ignoring optional item markers like `[Opt]`, `[Optional]`, `[Add-On]`)
  * Returns `""` when no section label is present.
  */
 export function resolveLineItemSectionLabel(
@@ -65,22 +89,27 @@ export function resolveLineItemSectionLabel(
   const explicit = typeof item.section === 'string' ? item.section.trim() : '';
   if (explicit) {
     const wrappedMatch = explicit.match(WRAPPED_BRACKET_RE);
-    return (wrappedMatch ? wrappedMatch[1] : explicit).trim();
+    const cleaned = (wrappedMatch ? wrappedMatch[1] : explicit).trim();
+    if (cleaned && !OPTIONAL_BRACKET_TAG_RE.test(cleaned)) {
+      return cleaned;
+    }
   }
 
   const name = typeof item.item_name === 'string' ? item.item_name : '';
   if (name) {
     const nameMatch = name.match(LEADING_BRACKET_TAG_RE);
-    if (nameMatch && nameMatch[1].trim()) {
-      return nameMatch[1].trim();
+    const candidate = nameMatch ? nameMatch[1].trim() : '';
+    if (candidate && !OPTIONAL_BRACKET_TAG_RE.test(candidate)) {
+      return candidate;
     }
   }
 
   const desc = typeof item.description === 'string' ? item.description : '';
   if (desc) {
     const descMatch = desc.match(LEADING_BRACKET_TAG_RE);
-    if (descMatch && descMatch[1].trim()) {
-      return descMatch[1].trim();
+    const candidate = descMatch ? descMatch[1].trim() : '';
+    if (candidate && !OPTIONAL_BRACKET_TAG_RE.test(candidate)) {
+      return candidate;
     }
   }
 
@@ -104,7 +133,7 @@ function filterItemsForSubtotalParity<T extends SectionableLineItem>(
     if (optLower.includes('optional') || optLower.includes('add-on')) {
       return true;
     }
-    if (item.is_optional && !/^option\s*[a-z0-9]/i.test(opt)) {
+    if (item.is_optional && !isNamedOptionGroup(opt)) {
       return true;
     }
     return Boolean(item.is_optional);

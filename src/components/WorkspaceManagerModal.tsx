@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { Workspace, UserProfile, UserRole, WorkspaceMember, WORKSPACE_STORAGE_KEY } from '../types';
-import { X, Plus, Check, Building, Layers, Globe, Shield, Edit3, Trash2, Key, Download, AlertTriangle } from 'lucide-react';
+import { X, Plus, Check, Building, Layers, Globe, Shield, Edit3, Trash2, Key, Download, AlertTriangle, Loader2 } from 'lucide-react';
 import { safeAddDoc, safeUpdateDoc, safeGetDocs, safeGetDoc, safeDeleteDoc, safeSetDoc, db } from '../firebase';
 import { where, writeBatch, doc } from 'firebase/firestore';
 import { exportWorkspaceData, importWorkspaceData } from '../services/SyncEngine';
 import { downloadJsonFile } from '../utils/download';
+import { buildWorkspaceBackupFilename } from '../utils/backupIsolation';
 
 interface WorkspaceManagerModalProps {
   isOpen: boolean;
@@ -56,6 +57,8 @@ export default function WorkspaceManagerModal({
   const [callLogEnabled, setCallLogEnabled] = useState(true);
   const [geographyText, setGeographyText] = useState(DEFAULT_GEOGRAPHIES.join('\n'));
   const [saving, setSaving] = useState(false);
+  const [exportingWsId, setExportingWsId] = useState<string | null>(null);
+  const [isExportingPurgeBackup, setIsExportingPurgeBackup] = useState(false);
   const [deletingWs, setDeletingWs] = useState<Workspace | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteCounts, setDeleteCounts] = useState<{
@@ -117,50 +120,20 @@ export default function WorkspaceManagerModal({
   const fetchWorkspaceDataAndCounts = async (targetWs: Workspace) => {
     setDeleteLoading(true);
     try {
-      const wsId = targetWs.id;
-      const collections = ['companies', 'contacts', 'enquiries', 'call_logs', 'products', 'salespersons'];
-      const recordsMap: Record<string, any[]> = {};
-      const counts: Record<string, number> = {
-        companies: 0,
-        contacts: 0,
-        enquiries: 0,
-        call_logs: 0,
-        products: 0,
-        salespersons: 0
-      };
-
-      for (const col of collections) {
-        const docMap = new Map<string, any>();
-        const snap1 = await safeGetDocs(col, where('workspace_id', '==', wsId));
-        const snap2 = await safeGetDocs(col, where('workspaceId', '==', wsId));
-
-        if (snap1 && !snap1.empty) {
-          for (const docSnap of snap1.docs) {
-            docMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-          }
-        }
-        if (snap2 && !snap2.empty) {
-          for (const docSnap of snap2.docs) {
-            if (!docMap.has(docSnap.id)) {
-              docMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-            }
-          }
-        }
-
-        const items = Array.from(docMap.values());
-        recordsMap[col] = items;
-        counts[col] = items.length;
-      }
-
+      const fullBackup = await exportWorkspaceData(targetWs.id, targetWs.name);
       const backupPayload = {
-        workspace_id: targetWs.id,
-        workspace_name: targetWs.name,
-        exported_at: new Date().toISOString(),
-        workspace_metadata: targetWs,
-        data: recordsMap
+        ...fullBackup,
+        workspace_metadata: targetWs
       };
 
-      setDeleteCounts(counts as any);
+      setDeleteCounts({
+        companies: fullBackup.counts?.companies || 0,
+        contacts: fullBackup.counts?.contacts || 0,
+        enquiries: fullBackup.counts?.enquiries || 0,
+        call_logs: fullBackup.counts?.call_logs || 0,
+        products: fullBackup.counts?.products || 0,
+        salespersons: fullBackup.counts?.salespersons || 0
+      });
       setCompiledBackupData(backupPayload);
     } catch (err) {
       console.error('Error fetching workspace breakdown:', err);
@@ -272,22 +245,27 @@ export default function WorkspaceManagerModal({
   };
 
   const handleDownloadBackupAndPurge = async () => {
-    if (!deletingWs) return;
-    const dateStr = new Date().toISOString().split('T')[0];
-    const sanitizedName = (deletingWs.name || 'workspace').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    const fileName = `workspace_backup_${sanitizedName}_${dateStr}.json`;
+    if (!deletingWs || isPurging || isExportingPurgeBackup || deleteLoading) return;
+    setIsExportingPurgeBackup(true);
+    try {
+      const fileName = buildWorkspaceBackupFilename(
+        'workspace_backup',
+        deletingWs.name || deletingWs.id
+      );
 
-    const payload = compiledBackupData || {
-      workspace_id: deletingWs.id,
-      workspace_name: deletingWs.name,
-      exported_at: new Date().toISOString(),
-      workspace_metadata: deletingWs,
-      data: {}
-    };
+      const payload = compiledBackupData || {
+        ...(await exportWorkspaceData(deletingWs.id, deletingWs.name)),
+        workspace_metadata: deletingWs
+      };
 
-    downloadJsonFile(fileName, payload);
-    triggerToast(`Backup downloaded as ${fileName}. Purging workspace...`, 'info');
-    await handleDeleteWorkspace(deletingWs.id);
+      downloadJsonFile(fileName, payload);
+      triggerToast(`Backup downloaded as ${fileName}. Purging workspace...`, 'info');
+      await handleDeleteWorkspace(deletingWs.id);
+    } catch (err: any) {
+      triggerToast(`Backup before purge failed: ${err?.message || 'Unknown error'}`, 'error');
+    } finally {
+      setIsExportingPurgeBackup(false);
+    }
   };
 
   const confirmPurgeWithoutBackup = async () => {
@@ -1066,22 +1044,42 @@ export default function WorkspaceManagerModal({
 
                         <div className="flex items-center space-x-2 ml-4">
                           <button
+                            type="button"
+                            disabled={Boolean(exportingWsId)}
                             onClick={async () => {
+                              if (exportingWsId) return;
+                              setExportingWsId(ws.id);
                               try {
                                 triggerToast(`Exporting data for ${wsName}...`, 'info');
                                 const exportData = await exportWorkspaceData(ws.id, ws.name);
-                                const sanitized = wsName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-                                const fileName = `workspace_export_${sanitized}_${new Date().toISOString().slice(0, 10)}.json`;
+                                const fileName = buildWorkspaceBackupFilename(
+                                  'workspace_export',
+                                  wsName || ws.id
+                                );
                                 downloadJsonFile(fileName, exportData);
-                                triggerToast(`Exported ${wsName} JSON backup with ${exportData.counts.call_logs || 0} activity logs!`, 'success');
+                                const totalCount = exportData.manifest?.totalRecords ?? 0;
+                                triggerToast(
+                                  `Exported ${wsName} JSON backup (${totalCount} records across ${Object.keys(exportData.counts || {}).length} collections)!`,
+                                  'success'
+                                );
                               } catch (err: any) {
-                                triggerToast(`Export failed: ${err.message}`, 'error');
+                                triggerToast(`Export failed: ${err?.message || 'Unknown error'}`, 'error');
+                              } finally {
+                                setExportingWsId(null);
                               }
                             }}
-                            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition"
-                            title="Export Workspace JSON Backup"
+                            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={
+                              exportingWsId === ws.id
+                                ? 'Exporting Workspace Backup…'
+                                : 'Export Workspace JSON Backup'
+                            }
                           >
-                            <Download className="w-4 h-4" />
+                            {exportingWsId === ws.id ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                            ) : (
+                              <Download className="w-4 h-4" />
+                            )}
                           </button>
                           <button
                             onClick={() => startEdit(ws)}
@@ -1199,11 +1197,21 @@ export default function WorkspaceManagerModal({
                                   <button
                                     type="button"
                                     onClick={handleDownloadBackupAndPurge}
-                                    disabled={isPurging}
-                                    className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 disabled:opacity-50"
+                                    disabled={isPurging || isExportingPurgeBackup || deleteLoading}
+                                    className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                                   >
-                                    <Download className="w-3.5 h-3.5" />
-                                    <span>{isPurging ? 'Purging...' : 'Download JSON Backup & Purge Workspace'}</span>
+                                    {isPurging || isExportingPurgeBackup ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {isPurging
+                                        ? 'Purging...'
+                                        : isExportingPurgeBackup
+                                        ? 'Exporting Backup...'
+                                        : 'Download JSON Backup & Purge Workspace'}
+                                    </span>
                                   </button>
                                 </div>
                               ) : (

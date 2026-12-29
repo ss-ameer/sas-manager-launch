@@ -18,7 +18,8 @@ import {
   Trash2,
   Activity,
   Wifi,
-  WifiOff
+  WifiOff,
+  Loader2
 } from 'lucide-react';
 import {
   Company,
@@ -27,6 +28,9 @@ import {
   CallLogEntry,
   AuditLog,
   Product,
+  Project,
+  Quotation,
+  SupplierBill,
   Salesperson,
   DropdownOption,
   UserProfile,
@@ -35,6 +39,17 @@ import {
 import { syncEngine } from '../services/SyncEngine';
 import { saveToLocalStore } from '../services/db';
 import { safeSetDoc, safeAddDoc } from '../firebase';
+import { QuotationRepository } from '../services/repositories/QuotationRepository';
+import { ProcurementRepository } from '../services/repositories/ProcurementRepository';
+import { downloadJsonFile } from '../utils/download';
+import {
+  filterRecordsForWorkspace,
+  buildBackupManifest,
+  buildWorkspaceBackupFilename
+} from '../utils/backupIsolation';
+import packageJson from '../../package.json';
+
+const APP_VERSION = packageJson.version || '0.75.0';
 
 export interface SyncErrorEntry {
   id: string;
@@ -52,6 +67,9 @@ interface CloudSyncHubProps {
   auditLogs?: AuditLog[];
   products: Product[];
   salespersons: Salesperson[];
+  projects?: Project[];
+  quotations?: Quotation[];
+  supplierBills?: SupplierBill[];
   enquirySources: DropdownOption[];
   productCategories: DropdownOption[];
   units: DropdownOption[];
@@ -80,6 +98,9 @@ export default function CloudSyncHub({
   auditLogs = [],
   products = [],
   salespersons = [],
+  projects = [],
+  quotations = [],
+  supplierBills = [],
   enquirySources = [],
   productCategories = [],
   units = [],
@@ -98,6 +119,8 @@ export default function CloudSyncHub({
   showToast
 }: CloudSyncHubProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [includeDeletedInBackup, setIncludeDeletedInBackup] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // SyncEngine Subscription State
@@ -131,36 +154,149 @@ export default function CloudSyncHub({
     showToast('Diagnostic error logs cleared', 'info');
   };
 
-  // JSON Offline Export
-  const handleExportJson = () => {
-    const dataSnapshot = {
-      exportDate: new Date().toISOString(),
-      appVersion: '0.36.0',
-      companies,
-      contacts,
-      enquiries,
-      callLogs,
-      auditLogs,
-      products,
-      salespersons,
-      enquirySources,
-      productCategories,
-      units
-    };
+  // JSON Offline Export (strictly scoped to activeWorkspace.id, soft-deleted excluded by default)
+  const handleExportJson = async () => {
+    if (isExporting) return;
+    const targetWsId = activeWorkspace?.id || user?.defaultWorkspaceId;
+    if (!targetWsId) {
+      showToast('No active workspace selected to back up.', 'error');
+      return;
+    }
 
-    const blob = new Blob([JSON.stringify(dataSnapshot, null, 2)], {
-      type: 'application/json'
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `OmniSuite_Backup_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setIsExporting(true);
+    try {
+      const filterOpts = { includeDeleted: includeDeletedInBackup };
+      const scopedCompanies = filterRecordsForWorkspace(companies, targetWsId, filterOpts);
+      const scopedContacts = filterRecordsForWorkspace(contacts, targetWsId, filterOpts);
+      const scopedEnquiries = filterRecordsForWorkspace(enquiries, targetWsId, filterOpts);
+      const scopedCallLogs = filterRecordsForWorkspace(callLogs, targetWsId, filterOpts);
+      const scopedAuditLogs = filterRecordsForWorkspace(auditLogs, targetWsId, {
+        includeDeleted: true
+      });
+      const scopedProducts = filterRecordsForWorkspace(products, targetWsId, filterOpts);
+      const scopedSalespersons = filterRecordsForWorkspace(salespersons, targetWsId, filterOpts);
+      const scopedProjects = filterRecordsForWorkspace(projects, targetWsId, filterOpts);
 
-    showToast('Full JSON workspace backup generated', 'success');
+      // Include workspace-scoped quotations (incl. PO/DO/PV/Invoices) and supplier bills
+      let fetchedQuotations: Quotation[] = quotations;
+      let fetchedSupplierBills: SupplierBill[] = supplierBills;
+      try {
+        const activeQuotes = await QuotationRepository.getAllByWorkspace(targetWsId);
+        if (includeDeletedInBackup) {
+          const deletedQuotes = await QuotationRepository.getDeletedQuotations(targetWsId);
+          const mergedById = new Map<string, Quotation>();
+          for (const q of [...activeQuotes, ...deletedQuotes]) {
+            if (q.id && !mergedById.has(q.id)) mergedById.set(q.id, q);
+          }
+          fetchedQuotations = Array.from(mergedById.values());
+        } else {
+          fetchedQuotations = activeQuotes;
+        }
+      } catch {
+        // Fallback to prop array if offline/cache unavailable
+      }
+      try {
+        const activeBills = await ProcurementRepository.getWorkspaceSupplierBills(targetWsId);
+        if (includeDeletedInBackup) {
+          const deletedBills = await ProcurementRepository.getDeletedSupplierBills(targetWsId);
+          const mergedById = new Map<string, SupplierBill>();
+          for (const b of [...activeBills, ...deletedBills]) {
+            if (b.id && !mergedById.has(b.id)) mergedById.set(b.id, b);
+          }
+          fetchedSupplierBills = Array.from(mergedById.values());
+        } else {
+          fetchedSupplierBills = activeBills;
+        }
+      } catch {
+        // Fallback to prop array if offline/cache unavailable
+      }
+
+      const scopedQuotations = filterRecordsForWorkspace(
+        fetchedQuotations,
+        targetWsId,
+        filterOpts
+      );
+      const scopedSupplierBills = filterRecordsForWorkspace(
+        fetchedSupplierBills,
+        targetWsId,
+        filterOpts
+      );
+
+      // Keep universal (workspace-less) dropdown options + active workspace's custom dropdowns
+      const scopeDropdowns = (items: DropdownOption[]) =>
+        (items || []).filter((item: any) => {
+          if (!includeDeletedInBackup && (item?.is_deleted === true || item?.deleted === true)) {
+            return false;
+          }
+          const itemWs = item?.workspace_id || item?.workspaceId;
+          return !itemWs || itemWs === targetWsId;
+        });
+
+      const scopedEnquirySources = scopeDropdowns(enquirySources);
+      const scopedProductCategories = scopeDropdowns(productCategories);
+      const scopedUnits = scopeDropdowns(units);
+
+      const exportedAt = new Date().toISOString();
+      const wsName = activeWorkspace?.name || targetWsId;
+      const manifest = buildBackupManifest(
+        targetWsId,
+        wsName,
+        {
+          companies: scopedCompanies,
+          contacts: scopedContacts,
+          enquiries: scopedEnquiries,
+          callLogs: scopedCallLogs,
+          auditLogs: scopedAuditLogs,
+          products: scopedProducts,
+          salespersons: scopedSalespersons,
+          projects: scopedProjects,
+          quotations: scopedQuotations,
+          supplierBills: scopedSupplierBills,
+          enquirySources: scopedEnquirySources,
+          productCategories: scopedProductCategories,
+          units: scopedUnits
+        },
+        {
+          exportedAt,
+          appVersion: APP_VERSION,
+          includeDeleted: includeDeletedInBackup
+        }
+      );
+
+      const dataSnapshot = {
+        exportDate: exportedAt,
+        workspaceId: targetWsId,
+        workspaceName: wsName,
+        appVersion: APP_VERSION,
+        includeDeleted: includeDeletedInBackup,
+        manifest,
+        companies: scopedCompanies,
+        contacts: scopedContacts,
+        enquiries: scopedEnquiries,
+        callLogs: scopedCallLogs,
+        auditLogs: scopedAuditLogs,
+        products: scopedProducts,
+        salespersons: scopedSalespersons,
+        projects: scopedProjects,
+        quotations: scopedQuotations,
+        supplierBills: scopedSupplierBills,
+        enquirySources: scopedEnquirySources,
+        productCategories: scopedProductCategories,
+        units: scopedUnits
+      };
+
+      const filename = buildWorkspaceBackupFilename('OmniSuite_Backup', wsName);
+      downloadJsonFile(filename, dataSnapshot);
+
+      showToast(
+        `Workspace backup downloaded (${manifest.totalRecords} records${includeDeletedInBackup ? ', including trash' : ''})`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(`Backup export failed: ${err?.message || 'Unknown error'}`, 'error');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   // JSON Import with Active Workspace Remapping
@@ -255,14 +391,14 @@ export default function CloudSyncHub({
     showToast('Sync queue processing cycle finished', 'success');
   };
 
-  // Filter metrics strictly by active workspace ID
-  const wsId = activeWorkspace?.id;
-  const filteredCompanies = wsId ? companies.filter((c) => (c.workspace_id || (c as any).workspaceId) === wsId) : companies;
-  const filteredContacts = wsId ? contacts.filter((c) => (c.workspace_id || (c as any).workspaceId) === wsId) : contacts;
-  const filteredEnquiries = wsId ? enquiries.filter((e) => (e.workspace_id || (e as any).workspaceId) === wsId) : enquiries;
-  const filteredProducts = wsId ? products.filter((p) => (p.workspace_id || (p as any).workspaceId) === wsId) : products;
-  const filteredSalespersons = wsId ? salespersons.filter((s) => (s.workspace_id || (s as any).workspaceId) === wsId) : salespersons;
-  const filteredActivityLogs = wsId ? callLogs.filter((l) => (l.workspace_id || (l as any).workspaceId) === wsId) : callLogs;
+  // Filter metrics strictly by active workspace ID (excluding soft-deleted records)
+  const wsId = activeWorkspace?.id || user?.defaultWorkspaceId;
+  const filteredCompanies = filterRecordsForWorkspace(companies, wsId);
+  const filteredContacts = filterRecordsForWorkspace(contacts, wsId);
+  const filteredEnquiries = filterRecordsForWorkspace(enquiries, wsId);
+  const filteredProducts = filterRecordsForWorkspace(products, wsId);
+  const filteredSalespersons = filterRecordsForWorkspace(salespersons, wsId);
+  const filteredActivityLogs = filterRecordsForWorkspace(callLogs, wsId);
 
   return (
     <>
@@ -296,7 +432,7 @@ export default function CloudSyncHub({
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     System Health & Connectivity
                     <span className="text-[10px] uppercase tracking-widest font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full">
-                      v0.75.0
+                      v{APP_VERSION}
                     </span>
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -395,18 +531,38 @@ export default function CloudSyncHub({
                   <FileJson className="w-4 h-4 text-emerald-400" />
                   <span>Workspace Data Backup & Restoration</span>
                 </h4>
+                <label className="flex items-center space-x-2 text-xs text-slate-300 select-none cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeDeletedInBackup}
+                    onChange={(e) => setIncludeDeletedInBackup(e.target.checked)}
+                    disabled={isExporting}
+                    className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+                  />
+                  <span>Include deleted/trash records in JSON backup</span>
+                </label>
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <button
-                    onClick={handleExportJson}
-                    className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors shadow-sm"
+                    type="button"
+                    onClick={() => void handleExportJson()}
+                    disabled={isExporting}
+                    className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>Download Workspace Backup JSON</span>
+                    {isExporting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isExporting ? 'Exporting Backup…' : 'Download Workspace Backup JSON'}
+                    </span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs transition-colors"
+                    disabled={isExporting}
+                    className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <Upload className="w-4 h-4" />
                     <span>Restore From Backup JSON</span>

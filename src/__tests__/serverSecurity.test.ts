@@ -27,6 +27,7 @@ import {
   resolveGeminiApiKey,
   parseJsonBody,
   retryWithBackoffAndFallback,
+  GeminiDeadlineError,
 } from '../../api/_lib/geminiHandlers';
 import vercelExtractEnquiry from '../../api/gemini/extract-enquiry';
 import vercelQuickAssist from '../../api/gemini/quick-assist';
@@ -560,6 +561,76 @@ async function runAllTests() {
     );
     assert.deepEqual(tried, ['gemini-helium', 'gemini-4-hydrogen']);
     assert.equal(result.modelName, 'gemini-4-hydrogen');
+  });
+
+  await test('Fast 503 failover: switches immediately to next model with zero backoff and caps retries on overloaded models', async () => {
+    const calls: string[] = [];
+    const t0 = Date.now();
+    const result = await retryWithBackoffAndFallback(
+      async (modelName) => {
+        calls.push(modelName);
+        if (modelName === 'gemini-helium') {
+          const err: any = new Error('503 UNAVAILABLE: This model is currently experiencing high demand');
+          err.status = 503;
+          throw err;
+        }
+        return { ok: true, modelName };
+      },
+      ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+      4,
+      2000, // Large backoff should NOT be waited on 503 model switch
+      undefined,
+      { perAttemptTimeoutMs: 5000, overallDeadlineMs: 10000 }
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(result.modelName, 'gemini-4-hydrogen');
+    assert.deepEqual(
+      calls,
+      ['gemini-helium', 'gemini-4-hydrogen'],
+      'Should immediately fail over to next model after first 503 without burning retries on overloaded model'
+    );
+    assert.ok(elapsed < 500, `Expected immediate zero-backoff failover (<500ms), took ${elapsed}ms`);
+  });
+
+  await test('Per-attempt timeout fails over immediately and overall deadline rejects with 504 GeminiDeadlineError', async () => {
+    // 1. Per-attempt timeout fails over immediately to fast fallback model
+    const tried: string[] = [];
+    const recovered = await retryWithBackoffAndFallback<{ ok: boolean; modelName: string }>(
+      async (modelName, signal) => {
+        tried.push(modelName);
+        if (modelName === 'gemini-helium') {
+          return await new Promise<{ ok: boolean; modelName: string }>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('aborted by timeout')));
+          });
+        }
+        return { ok: true, modelName };
+      },
+      ['gemini-helium', 'gemini-4-hydrogen'],
+      2,
+      10,
+      undefined,
+      { perAttemptTimeoutMs: 60, overallDeadlineMs: 2000 }
+    );
+    assert.equal(recovered.modelName, 'gemini-4-hydrogen');
+    assert.deepEqual(tried, ['gemini-helium', 'gemini-4-hydrogen']);
+
+    // 2. Overall deadline rejects cleanly with GeminiDeadlineError (status 504)
+    await assert.rejects(
+      () =>
+        retryWithBackoffAndFallback(
+          async (_modelName, signal) => {
+            return await new Promise((_resolve, reject) => {
+              signal?.addEventListener('abort', () => reject(new Error('aborted by deadline')));
+            });
+          },
+          ['gemini-helium', 'gemini-4-hydrogen'],
+          2,
+          10,
+          undefined,
+          { perAttemptTimeoutMs: 500, overallDeadlineMs: 80 }
+        ),
+      (err: any) => err instanceof GeminiDeadlineError && err.status === 504
+    );
   });
 
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);

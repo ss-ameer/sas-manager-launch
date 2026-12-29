@@ -53,7 +53,7 @@ import {
 import { getUserWorkspaceRole, canEditEnquiry } from '../utils/permissions';
 import CompositePackageEditor from './quotations/CompositePackageEditor';
 import { cloneLineItemToNextOption, recalculateCompositeItemTotals, formatSlashSeparatedDescription } from '../utils/compositeBomUtils';
-import { resolveLineItemSectionLabel } from '../utils/quotationEngine';
+import { resolveLineItemSectionLabel, isNamedOptionGroup } from '../utils/quotationEngine';
 import { ImageLightboxModal } from './common/ImageLightboxModal';
 import { DiscardChangesModal } from './common/DiscardChangesModal';
 import { ConfirmActionModal } from './common/ConfirmActionModal';
@@ -1451,6 +1451,8 @@ export default function EnquiryForm({
   // Smart Paste Text Preview & Layout Sizing states
   const [pastedSourceText, setPastedSourceText] = useState<string | null>(null);
   const [pastedExtractedData, setPastedExtractedData] = useState<any | null>(null);
+  const [pastedAiStatus, setPastedAiStatus] = useState<'idle' | 'refining' | 'ai_mapped' | 'fallback_failed'>('idle');
+  const [pastedAiError, setPastedAiError] = useState<string | null>(null);
   const [previewMinimized, setPreviewMinimized] = useState<boolean>(false);
   const [previewWidthPreset, setPreviewWidthPreset] = useState<'narrow' | 'balanced' | 'half'>(() => {
     try {
@@ -2839,6 +2841,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     }
 
     setPastedSourceText(enquiryToEdit.raw_source_text || null);
+    setPastedAiStatus(enquiryToEdit.raw_source_text ? 'ai_mapped' : 'idle');
+    setPastedAiError(null);
     const initialEditRef =
       enquiryToEdit.quote_ref_no &&
       /\d/.test(enquiryToEdit.quote_ref_no) &&
@@ -4454,7 +4458,16 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
           productType = 'Service / Charge';
         }
 
-        const rawOpt = String(item.option_designation || item.option || 'Default / Included').trim();
+        const rawOptCandidate = String(item.option_designation || item.option || '').trim();
+        const isOptionalLineItem =
+          Boolean(item.is_optional || item.isOptional) ||
+          (!isNamedOptionGroup(rawOptCandidate) && /optional|add-?on/i.test(rawOptCandidate));
+        const rawOpt =
+          isOptionalLineItem && !isNamedOptionGroup(rawOptCandidate)
+            ? ''
+            : rawOptCandidate || 'Default / Included';
+        const resolvedSection =
+          typeof item.section === 'string' && item.section.trim() ? item.section.trim() : undefined;
         const rawDesc = String(item.description || '').trim();
         const rawName = String(item.item_name || item.name || '').trim();
         const parsedTitleSpec = parseLineItemTitleAndSpec(rawName, rawDesc);
@@ -4636,6 +4649,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
           datasheet_attachment: item.datasheet_attachment || matchedProdDatasheetFallback(item, matchedCatalogProd),
           include_datasheet_in_quote:
             item.datasheet_attachment || matchedCatalogProd?.datasheet_attachment ? true : undefined,
+          ...(resolvedSection ? { section: resolvedSection } : {}),
+          ...(isOptionalLineItem ? { is_optional: true } : {}),
           option: rawOpt,
           attributes: mergedAttributes.length > 0 ? mergedAttributes : (matchedCatalogProd?.attributes || [])
         };
@@ -4919,12 +4934,17 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       applyExtractedData(instantData);
       setPastedSourceText(textContent);
       setPastedExtractedData(instantData);
+      setPastedAiStatus('refining');
+      setPastedAiError(null);
       setActivePreviewUrl(null);
       setPreviewMinimized(false);
       setRawTextModalOpen(false);
       if (triggerToast) {
         triggerToast(`Instant Smart Fill applied in <5ms! Refining line items with AI in background...`, 'info');
       }
+    } else {
+      setPastedAiStatus('refining');
+      setPastedAiError(null);
     }
 
     if (extractionAbortRef.current) {
@@ -4982,6 +5002,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
 
       setPastedSourceText(textContent);
       setPastedExtractedData(data);
+      setPastedAiStatus('ai_mapped');
+      setPastedAiError(null);
       setActivePreviewUrl(null);
       setPreviewMinimized(false);
 
@@ -5005,23 +5027,42 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         return;
       }
       console.warn('Text extraction AI refinement note:', err);
-      const isAuthErr = err.message?.includes('401') || err.message?.includes('UNAUTHENTICATED') || err.message?.toLowerCase().includes('api key') || err.message?.toLowerCase().includes('credentials');
-      
+      const rawErrMsg = String(err?.message || 'AI service temporarily unavailable.');
+      const isAuthErr =
+        rawErrMsg.includes('401') ||
+        rawErrMsg.includes('UNAUTHENTICATED') ||
+        rawErrMsg.toLowerCase().includes('api key') ||
+        rawErrMsg.toLowerCase().includes('credentials');
+      const isOverloadOrTimeout =
+        textTimedOut ||
+        rawErrMsg.includes('503') ||
+        rawErrMsg.includes('504') ||
+        /high demand|overload|unavailable|timed out|timeout|gateway/i.test(rawErrMsg);
+
+      const visibleFailureMsg = isAuthErr
+        ? 'Gemini API key is unconfigured or invalid (401). Set GEMINI_API_KEY in Settings, then retry.'
+        : isOverloadOrTimeout
+        ? 'AI models are currently experiencing high demand or timed out (503/504). Basic regex quick-fill was preserved — please review line items or click Retry AI.'
+        : `AI refinement failed: ${rawErrMsg}`;
+
+      setPastedAiStatus('fallback_failed');
+      setPastedAiError(visibleFailureMsg);
+      if (!pastedSourceText) {
+        setPastedSourceText(textContent);
+      }
+
       if (instantData) {
         if (triggerToast) {
           triggerToast(
-            isAuthErr 
-              ? `Instant Smart Fill applied! AI refinement skipped (Configure GEMINI_API_KEY in AI Studio Settings).`
-              : `Instant Smart Fill preserved! AI refinement skipped.`, 
-            'info'
+            isAuthErr
+              ? 'Quick regex fill kept — AI refinement failed (API key issue).'
+              : 'Quick regex fill kept — AI refinement failed or timed out. Review items or click Retry AI.',
+            'error'
           );
         }
       } else {
-        const msg = isAuthErr
-          ? "Gemini API key is unconfigured, deleted, or invalid (401 Unauthenticated). Please set your GEMINI_API_KEY in AI Studio Settings."
-          : `Text Autofill note: ${err.message}`;
         if (triggerToast) {
-          triggerToast(msg, 'info');
+          triggerToast(visibleFailureMsg, 'error');
         }
       }
     } finally {
@@ -5074,6 +5115,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     setPreviewFileType(effectiveMimeType);
     setPastedSourceText(null);
     setPastedExtractedData(null);
+    setPastedAiStatus('idle');
+    setPastedAiError(null);
     setPreviewMinimized(false);
 
     setIsExtracting(true);
@@ -6602,12 +6645,26 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                           containerClassName="min-w-0"
                           className="font-semibold text-slate-800 text-xs sm:text-[13px]"
                         />
-                        <span className="px-1.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-mono rounded-md font-semibold shrink-0 whitespace-nowrap">
-                          AI Mapped
-                        </span>
+                        {isExtracting || pastedAiStatus === 'refining' ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[10px] font-mono rounded-md font-semibold shrink-0 whitespace-nowrap">
+                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            Refining AI…
+                          </span>
+                        ) : pastedAiStatus === 'fallback_failed' ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-mono rounded-md font-semibold shrink-0 whitespace-nowrap">
+                            <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                            Quick Fill (AI Failed)
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-mono rounded-md font-semibold shrink-0 whitespace-nowrap">
+                            AI Mapped
+                          </span>
+                        )}
                       </div>
                       <p className="text-[10px] text-slate-500 font-sans truncate">
-                        Click chips below to highlight mapped fields
+                        {pastedAiStatus === 'fallback_failed'
+                          ? 'Regex fallback active — review line items or retry AI'
+                          : 'Click chips below to highlight mapped fields'}
                       </p>
                     </div>
                   </div>
@@ -6627,6 +6684,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                       onClick={() => {
                         setPastedSourceText(null);
                         setPastedExtractedData(null);
+                        setPastedAiStatus('idle');
+                        setPastedAiError(null);
                       }}
                       className="p-1 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-slate-600 transition shrink-0 cursor-pointer"
                       title="Close Smart Paste preview"
@@ -6637,6 +6696,39 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                  {pastedAiStatus === 'fallback_failed' && pastedAiError && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950 shadow-2xs space-y-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-amber-900">
+                            AI Refinement Failed — Showing Quick Regex Fallback
+                          </p>
+                          <p className="text-[11px] text-amber-800 mt-0.5 leading-snug">
+                            {pastedAiError}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 pl-6">
+                        <button
+                          type="button"
+                          disabled={isExtracting}
+                          onClick={() => handleExtractFromRawText(pastedSourceText || rawTextInput)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-semibold transition cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isExtracting ? 'animate-spin' : ''}`} />
+                          Retry AI Refinement
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPastedAiError(null)}
+                          className="px-2 py-1 rounded-md text-[11px] font-medium text-amber-800 hover:bg-amber-100 transition cursor-pointer"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {/* Extracted Tokens Card (synthesized from live form + Smart Paste tokens so it is never blank on reload) */}
                   {(() => {
                     const hasAnyTokens = Boolean(
@@ -7294,6 +7386,40 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               onScroll={handleFormScroll}
               className="flex-1 overflow-x-hidden overflow-y-auto p-5 pb-24 space-y-4 bg-slate-50/80 dark:bg-slate-950/70 border-0 m-0 min-w-0"
             >
+            {pastedAiStatus === 'fallback_failed' && pastedAiError && (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                      AI refinement did not complete — form is showing instant regex quick-fill
+                    </p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300/90 mt-0.5">
+                      {pastedAiError}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isExtracting || !(pastedSourceText || rawTextInput)}
+                    onClick={() => handleExtractFromRawText(pastedSourceText || rawTextInput)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer shadow-2xs"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isExtracting ? 'animate-spin' : ''}`} />
+                    Retry AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPastedAiError(null)}
+                    className="p-1 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition cursor-pointer"
+                    title="Dismiss warning"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Chapter 1: Core Client, Contact & Project Subject (80/20 Primary Surface) */}
             <div
               id="field-company"

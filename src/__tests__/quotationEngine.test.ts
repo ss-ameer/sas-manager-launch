@@ -59,7 +59,8 @@ import { QuotationRepository } from '../services/repositories/QuotationRepositor
 import {
   computeSectionSubtotals,
   resolveLineItemSectionLabel,
-  resolveSectionHeaderForItem
+  resolveSectionHeaderForItem,
+  isNamedOptionGroup
 } from '../utils/quotationEngine';
 import {
   hasDynamicAtTag,
@@ -5527,6 +5528,41 @@ describe('Track U16A — Multi-Part Section Grouping & Per-Part Subtotals', () =
     expect(hdr2?.partNumber).toBe(2);
     expect(hdr2?.label).toBe('80 CMD BWRO');
     expect(hdr3).toBe(null);
+  });
+
+  it('prevents "Optional / Add-On" from matching as a competing Option group and ignores [Opt]/[Optional] bracket tags as PART headers', () => {
+    expect(isNamedOptionGroup('Optional / Add-On')).toBe(false);
+    expect(isNamedOptionGroup('Optional')).toBe(false);
+    expect(isNamedOptionGroup('Add-On')).toBe(false);
+    expect(isNamedOptionGroup('Default / Included')).toBe(false);
+    expect(isNamedOptionGroup('')).toBe(false);
+
+    expect(isNamedOptionGroup('Option A')).toBe(true);
+    expect(isNamedOptionGroup('Option B — Premium')).toBe(true);
+    expect(isNamedOptionGroup('Option 1')).toBe(true);
+    expect(isNamedOptionGroup('Option-2')).toBe(true);
+
+    expect(resolveLineItemSectionLabel({ item_name: '[Opt] Spare Cartridge Set' })).toBe('');
+    expect(resolveLineItemSectionLabel({ item_name: '[Optional] Commissioning Visit' })).toBe('');
+    expect(resolveLineItemSectionLabel({ item_name: '[Add-On] Pressure Gauge Kit' })).toBe('');
+    expect(resolveLineItemSectionLabel({ section: 'MEDIA FILTRATION', item_name: '[Opt] Spare Media' })).toBe(
+      'MEDIA FILTRATION'
+    );
+  });
+
+  it('resolves @vat_mode_label and cleans stray "5% Standard VAT label" artifacts', () => {
+    const ctx = {
+      quotation: {
+        tax_mode: 'taxes_extra' as const,
+        tax_rate_percent: 5
+      }
+    };
+    expect(resolveQuotationTokens('@vat_mode', ctx)).toBe('5% Standard VAT');
+    expect(resolveQuotationTokens('@vat_mode_label', ctx)).toBe('5% Standard VAT');
+    expect(resolveQuotationTokens('@tax_mode_label', ctx)).toBe('5% Standard VAT');
+    expect(resolveQuotationTokens('@vat_mode label', ctx)).toBe('5% Standard VAT');
+    expect(resolveQuotationTokens('5% Standard VAT label', ctx)).toBe('5% Standard VAT');
+    expect(resolveQuotationTokens('5% Standard VAT_label', ctx)).toBe('5% Standard VAT');
   });
 });
 

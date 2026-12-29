@@ -2,6 +2,14 @@ import { db, auth, cleanUndefined, safeGetDocs, safeSetDoc, safeDeleteDoc, safeA
 import { doc, setDoc, updateDoc, deleteDoc, where } from 'firebase/firestore';
 import { enqueueLocalMutation, getPendingMutations, removeLocalMutation, MutationItem } from './db';
 import { sanitizeFirestorePayload } from './attachmentStorage';
+import {
+  WORKSPACE_BACKUP_COLLECTIONS,
+  mergeDualWorkspaceKeyDocs,
+  buildBackupManifest
+} from '../utils/backupIsolation';
+import packageJson from '../../package.json';
+
+const APP_VERSION = packageJson.version || '0.75.0';
 
 type SyncListener = (status: {
   isOnline: boolean;
@@ -205,47 +213,72 @@ class SyncEngine {
 export const syncEngine = new SyncEngine();
 
 /**
- * Fetch and compile full JSON export data for a workspace, including call_logs
+ * Fetch and compile full JSON export data for a workspace across all verified
+ * workspace-scoped Firestore collections (dual-key queried & deduplicated).
  */
 export async function exportWorkspaceData(wsId: string, wsName?: string): Promise<any> {
-  const collections = ['companies', 'contacts', 'enquiries', 'call_logs', 'products', 'salespersons'];
   const recordsMap: Record<string, any[]> = {};
   const counts: Record<string, number> = {};
 
-  for (const col of collections) {
-    const docMap = new Map<string, any>();
-    const snap1 = await safeGetDocs(col, where('workspace_id', '==', wsId));
-    const snap2 = await safeGetDocs(col, where('workspaceId', '==', wsId));
+  for (const col of WORKSPACE_BACKUP_COLLECTIONS) {
+    try {
+      const [snap1, snap2] = await Promise.all([
+        safeGetDocs(col, where('workspace_id', '==', wsId)),
+        safeGetDocs(col, where('workspaceId', '==', wsId))
+      ]);
 
-    if (snap1 && !snap1.empty) {
-      for (const docSnap of snap1.docs) {
-        docMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-      }
-    }
-    if (snap2 && !snap2.empty) {
-      for (const docSnap of snap2.docs) {
-        if (!docMap.has(docSnap.id)) {
-          docMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-        }
-      }
-    }
+      const primaryDocs =
+        snap1 && !snap1.empty
+          ? snap1.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+          : [];
+      const legacyDocs =
+        snap2 && !snap2.empty
+          ? snap2.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+          : [];
 
-    const items = Array.from(docMap.values());
-    recordsMap[col] = items;
-    counts[col] = items.length;
+      const items = mergeDualWorkspaceKeyDocs(primaryDocs, legacyDocs, wsId);
+      recordsMap[col] = items;
+      counts[col] = items.length;
+    } catch (err) {
+      console.warn(`[SyncEngine] Skipping collection "${col}" during workspace export:`, err);
+      recordsMap[col] = [];
+      counts[col] = 0;
+    }
   }
+
+  const exportedAt = new Date().toISOString();
+  const resolvedName = wsName || wsId;
+  const manifest = buildBackupManifest(wsId, resolvedName, recordsMap, {
+    exportedAt,
+    appVersion: APP_VERSION
+  });
 
   return {
     workspace_id: wsId,
-    workspace_name: wsName || wsId,
-    exported_at: new Date().toISOString(),
+    workspace_name: resolvedName,
+    exported_at: exportedAt,
+    app_version: APP_VERSION,
+    manifest,
     data: recordsMap,
     counts
   };
 }
 
+const BACKUP_COLLECTION_ALT_KEYS: Partial<Record<string, string>> = {
+  call_logs: 'callLogs',
+  activity_logs: 'activityLogs',
+  audit_logs: 'auditLogs',
+  supplier_bills: 'supplierBills',
+  stock_movements: 'stockMovements',
+  workspace_document_profiles: 'workspaceDocumentProfiles',
+  quotation_presets: 'quotationPresets',
+  dropdown_enquiry_sources: 'enquirySources',
+  dropdown_product_categories: 'productCategories',
+  dropdown_units: 'units'
+};
+
 /**
- * Import workspace data from a JSON object and write all records (including call_logs) to Firestore under targetWsId
+ * Import workspace data from a JSON object and write all verified collections to Firestore under targetWsId
  */
 export async function importWorkspaceData(
   targetWsId: string,
@@ -253,45 +286,43 @@ export async function importWorkspaceData(
   mode: 'merge' | 'replace' = 'merge',
   onProgress?: (msg: string) => void
 ): Promise<{ success: boolean; importedCounts: Record<string, number> }> {
-  const importedCounts: Record<string, number> = {
-    companies: 0,
-    contacts: 0,
-    enquiries: 0,
-    call_logs: 0,
-    products: 0,
-    salespersons: 0
-  };
-
-  const collections = [
-    { key: 'companies', altKey: 'companies', colName: 'companies' },
-    { key: 'contacts', altKey: 'contacts', colName: 'contacts' },
-    { key: 'enquiries', altKey: 'enquiries', colName: 'enquiries' },
-    { key: 'call_logs', altKey: 'callLogs', colName: 'call_logs' },
-    { key: 'products', altKey: 'products', colName: 'products' },
-    { key: 'salespersons', altKey: 'salespersons', colName: 'salespersons' }
-  ];
+  const importedCounts: Record<string, number> = {};
+  const collections = WORKSPACE_BACKUP_COLLECTIONS.map((colName) => {
+    importedCounts[colName] = 0;
+    return {
+      key: colName,
+      altKey: BACKUP_COLLECTION_ALT_KEYS[colName] || colName,
+      colName
+    };
+  });
 
   // If replace mode is requested, wipe all existing workspace records first
   if (mode === 'replace') {
     onProgress?.('Wiping existing workspace records...');
     for (const col of collections) {
-      const docIdsToDelete = new Set<string>();
-      const snap1 = await safeGetDocs(col.colName, where('workspace_id', '==', targetWsId));
-      const snap2 = await safeGetDocs(col.colName, where('workspaceId', '==', targetWsId));
+      try {
+        const docIdsToDelete = new Set<string>();
+        const [snap1, snap2] = await Promise.all([
+          safeGetDocs(col.colName, where('workspace_id', '==', targetWsId)),
+          safeGetDocs(col.colName, where('workspaceId', '==', targetWsId))
+        ]);
 
-      if (snap1 && !snap1.empty) {
-        for (const docSnap of snap1.docs) {
-          docIdsToDelete.add(docSnap.id);
+        if (snap1 && !snap1.empty) {
+          for (const docSnap of snap1.docs) {
+            docIdsToDelete.add(docSnap.id);
+          }
         }
-      }
-      if (snap2 && !snap2.empty) {
-        for (const docSnap of snap2.docs) {
-          docIdsToDelete.add(docSnap.id);
+        if (snap2 && !snap2.empty) {
+          for (const docSnap of snap2.docs) {
+            docIdsToDelete.add(docSnap.id);
+          }
         }
-      }
 
-      for (const id of docIdsToDelete) {
-        await safeDeleteDoc(col.colName, id);
+        for (const id of docIdsToDelete) {
+          await safeDeleteDoc(col.colName, id);
+        }
+      } catch (err) {
+        console.warn(`[SyncEngine] Error wiping collection "${col.colName}" during replace:`, err);
       }
     }
   }

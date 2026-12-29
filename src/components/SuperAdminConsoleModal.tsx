@@ -21,7 +21,8 @@ import {
   ShieldX,
   UserX,
   ShieldAlert,
-  User
+  User,
+  Loader2
 } from 'lucide-react';
 import { Workspace } from '../types';
 import {
@@ -92,6 +93,8 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
   const [exportScope, setExportScope] = useState<'workspace' | 'orphaned' | 'unassigned'>('workspace');
   const [exportWsId, setExportWsId] = useState<string>('');
   const [exportColName, setExportColName] = useState<string>('all');
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportingWsId, setExportingWsId] = useState<string | null>(null);
 
   const [showReassignModal, setShowReassignModal] = useState(false);
   const [targetWsId, setTargetWsId] = useState<string>('unassigned');
@@ -851,16 +854,37 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
                     <div className="flex items-center justify-between pt-1">
                       <button
-                        onClick={() =>
-                          exportTargetedJson({
-                            type: 'workspace',
-                            workspaceId: ws.id
-                          })
-                        }
-                        className="flex items-center space-x-1 px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 text-xs rounded-lg transition"
+                        type="button"
+                        disabled={isExporting || Boolean(exportingWsId)}
+                        onClick={async () => {
+                          if (isExporting || exportingWsId) return;
+                          setExportingWsId(ws.id);
+                          try {
+                            await exportTargetedJson({
+                              type: 'workspace',
+                              workspaceId: ws.id
+                            });
+                            setStatusMsg({
+                              text: `Workspace backup exported for ${ws.name || ws.id}.`,
+                              type: 'success'
+                            });
+                          } catch (err: any) {
+                            setStatusMsg({
+                              text: `Export failed: ${err?.message || 'Unknown error'}`,
+                              type: 'error'
+                            });
+                          } finally {
+                            setExportingWsId(null);
+                          }
+                        }}
+                        className="flex items-center space-x-1 px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 text-xs rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <Download className="w-3 h-3 text-emerald-400" />
-                        <span>Export</span>
+                        {exportingWsId === ws.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                        ) : (
+                          <Download className="w-3 h-3 text-emerald-400" />
+                        )}
+                        <span>{exportingWsId === ws.id ? 'Exporting…' : 'Export'}</span>
                       </button>
 
                       <button
@@ -1543,23 +1567,40 @@ export const SuperAdminConsoleModal: React.FC<SuperAdminConsoleModalProps> = ({
 
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-800">
               <button
+                type="button"
+                disabled={isExporting}
                 onClick={() => setShowExportModal(false)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl"
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Cancel
               </button>
               <button
+                type="button"
+                disabled={isExporting}
                 onClick={async () => {
-                  await exportTargetedJson({
-                    type: exportScope,
-                    workspaceId: exportScope === 'workspace' ? exportWsId : undefined,
-                    collectionName: exportColName !== 'all' ? exportColName : undefined
-                  });
-                  setShowExportModal(false);
+                  if (isExporting) return;
+                  setIsExporting(true);
+                  try {
+                    await exportTargetedJson({
+                      type: exportScope,
+                      workspaceId: exportScope === 'workspace' ? exportWsId : undefined,
+                      collectionName: exportColName !== 'all' ? exportColName : undefined
+                    });
+                    setShowExportModal(false);
+                    setStatusMsg({ text: 'Targeted JSON backup downloaded.', type: 'success' });
+                  } catch (err: any) {
+                    setStatusMsg({
+                      text: `Targeted export failed: ${err?.message || 'Unknown error'}`,
+                      type: 'error'
+                    });
+                  } finally {
+                    setIsExporting(false);
+                  }
                 }}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition"
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Download Export JSON
+                {isExporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isExporting ? 'Exporting…' : 'Download Export JSON'}</span>
               </button>
             </div>
           </div>

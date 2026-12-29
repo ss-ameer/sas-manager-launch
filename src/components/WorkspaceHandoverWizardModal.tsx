@@ -3,6 +3,7 @@ import { Workspace, UserProfile } from '../types';
 import { AlertTriangle, Download, ArrowRight, Shield, Trash2, Users, Check, X, Building, Loader2 } from 'lucide-react';
 import { exportWorkspaceData } from '../services/SyncEngine';
 import { downloadJsonFile } from '../utils/download';
+import { buildWorkspaceBackupFilename } from '../utils/backupIsolation';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
 
@@ -94,15 +95,16 @@ export default function WorkspaceHandoverWizardModal({
   };
 
   const handleDownloadBackup = async (ws: Workspace) => {
+    if (downloadingWsId) return;
     setDownloadingWsId(ws.id);
     try {
       const data = await exportWorkspaceData(ws.id, ws.name);
-      const filename = `${ws.name.toLowerCase().replace(/[^a-z0-9]/g, '_')}_backup_${new Date().toISOString().split('T')[0]}.json`;
+      const filename = buildWorkspaceBackupFilename('workspace_backup', ws.name || ws.id);
       downloadJsonFile(filename, data);
       if (triggerToast) triggerToast(`Backup for "${ws.name}" downloaded!`, 'success');
     } catch (err: any) {
       console.error('Failed to export workspace backup:', err);
-      if (triggerToast) triggerToast(`Backup failed: ${err.message}`, 'error');
+      if (triggerToast) triggerToast(`Backup failed: ${err?.message || 'Unknown error'}`, 'error');
     } finally {
       setDownloadingWsId(null);
     }
@@ -327,16 +329,18 @@ export default function WorkspaceHandoverWizardModal({
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleDownloadBackup(ws)}
-                          disabled={downloadingWsId === ws.id}
-                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-md border border-slate-700 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                          onClick={() => void handleDownloadBackup(ws)}
+                          disabled={Boolean(downloadingWsId)}
+                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-md border border-slate-700 flex items-center gap-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           {downloadingWsId === ws.id ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
                           ) : (
                             <Download className="w-3.5 h-3.5 text-blue-400" />
                           )}
-                          <span>Download Backup JSON</span>
+                          <span>
+                            {downloadingWsId === ws.id ? 'Exporting…' : 'Download Backup JSON'}
+                          </span>
                         </button>
                       </div>
                     </div>

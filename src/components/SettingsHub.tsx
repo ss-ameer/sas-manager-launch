@@ -52,6 +52,7 @@ import { backfillMissingWorkspaceIds } from '../utils/migration';
 import { serializeCsv } from '../utils/csvExport';
 import { downloadCsvFile } from '../utils/download';
 import { escapeHtml, printSafeHtmlDocument } from '../utils/safePrintHtml';
+import { filterRecordsForWorkspace } from '../utils/backupIsolation';
 import {
   formatPattern,
   getWorkspaceSequenceCounters,
@@ -73,6 +74,7 @@ import {
   Contact,
   Enquiry,
   Product,
+  Project,
   Salesperson,
   DropdownOption,
   Invite,
@@ -118,6 +120,7 @@ interface SettingsHubProps {
   companies: Company[];
   contacts: Contact[];
   salespersons: Salesperson[];
+  projects?: Project[];
   invites: Invite[];
   callLogs?: CallLogEntry[];
   auditLogs?: AuditLog[];
@@ -167,6 +170,7 @@ export default function SettingsHub({
   companies,
   contacts,
   salespersons,
+  projects = [],
   invites,
   callLogs = [],
   auditLogs = [],
@@ -629,7 +633,13 @@ export default function SettingsHub({
   const [auditSearchQuery, setAuditSearchQuery] = useState('');
   const [auditActionFilter, setAuditActionFilter] = useState<'all' | 'create' | 'update' | 'delete'>('all');
 
-  const filteredAuditLogs = (auditLogs || []).filter((log) => {
+  const workspaceScopedAuditLogs = filterRecordsForWorkspace(
+    auditLogs,
+    activeWorkspace?.id,
+    { includeDeleted: true }
+  );
+
+  const filteredAuditLogs = workspaceScopedAuditLogs.filter((log) => {
     const matchesAction = auditActionFilter === 'all' || log.action === auditActionFilter;
     const q = auditSearchQuery.trim().toLowerCase();
     const matchesQuery =
@@ -2381,13 +2391,15 @@ export default function SettingsHub({
               contacts={contacts}
               enquiries={enquiries}
               callLogs={callLogs}
-              auditLogs={auditLogs}
+              auditLogs={workspaceScopedAuditLogs}
               products={products}
               salespersons={salespersons}
+              projects={projects}
               enquirySources={enquirySources}
               productCategories={productCategories}
               units={units}
               user={user}
+              activeWorkspace={activeWorkspace}
               setCompanies={setCompanies || (() => {})}
               setContacts={setContacts || (() => {})}
               setEnquiries={setEnquiries || (() => {})}

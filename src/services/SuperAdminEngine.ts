@@ -10,6 +10,12 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { downloadJsonFile } from '../utils/download';
+import { sanitizeFilenamePart } from '../utils/csvExport';
+import {
+  WORKSPACE_BACKUP_COLLECTIONS,
+  mergeDualWorkspaceKeyDocs,
+  buildBackupManifest
+} from '../utils/backupIsolation';
 
 export interface StagingOrphanedDocsResult {
   companies: any[];
@@ -21,31 +27,16 @@ export interface StagingOrphanedDocsResult {
   dropdown_configs: any[];
   dropdown_enquiry_sources: any[];
   allFlat: Array<{ _collection: string; id: string; [key: string]: any }>;
+  [collection: string]: any[];
 }
 
-export const TARGET_COLLECTIONS = [
-  'companies',
-  'contacts',
-  'enquiries',
-  'call_logs',
-  'products',
-  'salespersons',
-  'dropdown_configs',
-  'dropdown_enquiry_sources'
-] as const;
+export const TARGET_COLLECTIONS = WORKSPACE_BACKUP_COLLECTIONS;
 
 export const ALL_BROWSER_COLLECTIONS = [
   'users',
   'workspaces',
   'workspace_members',
-  'companies',
-  'contacts',
-  'enquiries',
-  'call_logs',
-  'products',
-  'salespersons',
-  'dropdown_configs',
-  'dropdown_enquiry_sources'
+  ...WORKSPACE_BACKUP_COLLECTIONS
 ] as const;
 
 export type TargetCollectionName = (typeof ALL_BROWSER_COLLECTIONS)[number];
@@ -71,28 +62,26 @@ export async function commitInBatches(
   }
 }
 
+function createEmptyStagingOrphanedResult(): StagingOrphanedDocsResult {
+  const result: any = { allFlat: [] };
+  for (const colName of TARGET_COLLECTIONS) {
+    result[colName] = [];
+  }
+  return result as StagingOrphanedDocsResult;
+}
+
 /**
   * 1. getUnassignedDocs: Queries all records where workspace_id == 'unassigned'
   */
 export async function getUnassignedDocs(): Promise<StagingOrphanedDocsResult> {
-  const result: StagingOrphanedDocsResult = {
-    companies: [],
-    contacts: [],
-    enquiries: [],
-    call_logs: [],
-    products: [],
-    salespersons: [],
-    dropdown_configs: [],
-    dropdown_enquiry_sources: [],
-    allFlat: []
-  };
+  const result = createEmptyStagingOrphanedResult();
 
   for (const colName of TARGET_COLLECTIONS) {
     try {
       const q = query(collection(db, colName), where('workspace_id', '==', 'unassigned'));
       const snap = await getDocs(q);
       const docs = snap.docs.map((d) => ({ id: d.id, _collection: colName, ...d.data() }));
-      (result as any)[colName] = docs;
+      result[colName] = docs;
       result.allFlat.push(...docs);
     } catch (err) {
       console.warn(`Error querying unassigned docs for ${colName}:`, err);
@@ -106,17 +95,7 @@ export async function getUnassignedDocs(): Promise<StagingOrphanedDocsResult> {
   * 2. getOrphanedDocs: Queries all records where workspace_id is missing or does not match an active workspace document
   */
 export async function getOrphanedDocs(): Promise<StagingOrphanedDocsResult> {
-  const result: StagingOrphanedDocsResult = {
-    companies: [],
-    contacts: [],
-    enquiries: [],
-    call_logs: [],
-    products: [],
-    salespersons: [],
-    dropdown_configs: [],
-    dropdown_enquiry_sources: [],
-    allFlat: []
-  };
+  const result = createEmptyStagingOrphanedResult();
 
   // Get all active workspaces
   const wsSnap = await getDocs(collection(db, 'workspaces'));
@@ -127,14 +106,14 @@ export async function getOrphanedDocs(): Promise<StagingOrphanedDocsResult> {
       const snap = await getDocs(collection(db, colName));
       snap.docs.forEach((d) => {
         const data = d.data();
-        const wsId = data.workspace_id;
+        const wsId = data.workspace_id || data.workspaceId;
         const isMissing = !wsId || String(wsId).trim() === '';
         const isNotUnassigned = wsId !== 'unassigned';
         const isUnknownWs = isNotUnassigned && !activeWsIds.has(wsId);
 
         if (isMissing || isUnknownWs) {
           const docObj = { id: d.id, _collection: colName, ...data };
-          (result as any)[colName].push(docObj);
+          result[colName].push(docObj);
           result.allFlat.push(docObj);
         }
       });
@@ -154,48 +133,77 @@ export async function exportTargetedJson(scope: {
   workspaceId?: string;
   collectionName?: string;
 }) {
-  let exportData: Record<string, any> = {
-    exported_at: new Date().toISOString(),
+  const exportedAt = new Date().toISOString();
+  const exportData: Record<string, any> = {
+    exported_at: exportedAt,
     export_scope: scope
   };
+  const collectionMapForManifest: Record<string, any[]> = {};
 
   if (scope.type === 'unassigned') {
     const unassigned = await getUnassignedDocs();
     if (scope.collectionName && TARGET_COLLECTIONS.includes(scope.collectionName as any)) {
-      exportData[scope.collectionName] = (unassigned as any)[scope.collectionName];
+      exportData[scope.collectionName] = unassigned[scope.collectionName] || [];
+      collectionMapForManifest[scope.collectionName] = exportData[scope.collectionName];
     } else {
       TARGET_COLLECTIONS.forEach((col) => {
-        exportData[col] = (unassigned as any)[col];
+        exportData[col] = unassigned[col] || [];
+        collectionMapForManifest[col] = exportData[col];
       });
     }
   } else if (scope.type === 'orphaned') {
     const orphaned = await getOrphanedDocs();
     if (scope.collectionName && TARGET_COLLECTIONS.includes(scope.collectionName as any)) {
-      exportData[scope.collectionName] = (orphaned as any)[scope.collectionName];
+      exportData[scope.collectionName] = orphaned[scope.collectionName] || [];
+      collectionMapForManifest[scope.collectionName] = exportData[scope.collectionName];
     } else {
       TARGET_COLLECTIONS.forEach((col) => {
-        exportData[col] = (orphaned as any)[col];
+        exportData[col] = orphaned[col] || [];
+        collectionMapForManifest[col] = exportData[col];
       });
     }
   } else if (scope.type === 'workspace' && scope.workspaceId) {
-    exportData.workspace_id = scope.workspaceId;
+    const targetWsId = scope.workspaceId;
+    exportData.workspace_id = targetWsId;
     const colsToFetch = scope.collectionName
       ? [scope.collectionName]
       : [...TARGET_COLLECTIONS];
 
     for (const colName of colsToFetch) {
       try {
-        const q = query(collection(db, colName), where('workspace_id', '==', scope.workspaceId));
-        const snap = await getDocs(q);
-        exportData[colName] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const [snap1, snap2] = await Promise.all([
+          getDocs(query(collection(db, colName), where('workspace_id', '==', targetWsId))),
+          getDocs(query(collection(db, colName), where('workspaceId', '==', targetWsId)))
+        ]);
+        const primaryDocs = snap1.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const legacyDocs = snap2.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const merged = mergeDualWorkspaceKeyDocs(primaryDocs, legacyDocs, targetWsId);
+        exportData[colName] = merged;
+        collectionMapForManifest[colName] = merged;
       } catch (err) {
-        console.warn(`Error fetching ${colName} for workspace ${scope.workspaceId}:`, err);
+        console.warn(`Error fetching ${colName} for workspace ${targetWsId}:`, err);
         exportData[colName] = [];
+        collectionMapForManifest[colName] = [];
       }
     }
   }
 
-  const filename = `superadmin_export_${scope.type}_${scope.workspaceId || scope.collectionName || 'all'}_${Date.now()}.json`;
+  const manifest = buildBackupManifest(
+    scope.workspaceId || scope.type,
+    scope.workspaceId || scope.type,
+    collectionMapForManifest,
+    { exportedAt }
+  );
+  exportData.manifest = manifest;
+  exportData.counts = manifest.counts;
+
+  const safeScopeType = sanitizeFilenamePart(scope.type, 'export', 20);
+  const safeTarget = sanitizeFilenamePart(
+    scope.workspaceId || scope.collectionName || 'all',
+    'all',
+    48
+  );
+  const filename = `superadmin_export_${safeScopeType}_${safeTarget}_${Date.now()}.json`;
   downloadJsonFile(filename, exportData);
 }
 

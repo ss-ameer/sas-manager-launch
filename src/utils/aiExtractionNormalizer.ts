@@ -22,6 +22,8 @@ export interface NormalizedExtractedLineItem {
   product_type?: string | null;
   item_name: string;
   description: string;
+  section?: string;
+  is_optional?: boolean;
   option_designation?: string;
   option?: string;
   quantity: number;
@@ -941,6 +943,83 @@ function isRedundantCompositeNarrativeDescription(
   return false;
 }
 
+const SECTION_HEADER_PREFIX_RE =
+  /^(?:part|section|group|schedule|package)\s*(?:[0-9]+|[ivxlcdm]+|[a-z])(?:\s*[:\-–—.]\s*|\s+)(.+)$/i;
+const OPTIONAL_ITEM_TEXT_RE =
+  /(?:^\s*(?:\[\s*opt\.?\s*\]|\[\s*optional(?:\s*\/\s*add-?on)?\s*\]|\(\s*opt\.?\s*\)|\(\s*optional\s*\)|optional\s*[:\-–—])|\(\s*optional\s*\)\s*$|\[\s*opt\.?\s*\]\s*$|\[\s*optional\s*\]\s*$)/i;
+const OPTIONAL_LABEL_RE = /(?:^|\b)(?:optional|add-?on)(?:\b|$)/i;
+const NAMED_COMPETING_OPTION_RE =
+  /^option(?:\s+|-|#)?(?:[a-z](?:\b|[\s\-–—:(\/])|[0-9]+(?:\b|[\s\-–—:(\/]))/i;
+
+function isCompetingOptionLabel(rawOpt?: string | null): boolean {
+  const opt = String(rawOpt || '').trim();
+  if (!opt) return false;
+  const lower = opt.toLowerCase();
+  if (
+    lower.startsWith('optional') ||
+    lower.includes('optional') ||
+    lower.includes('add-on') ||
+    lower === 'default / included' ||
+    lower === 'baseline / all'
+  ) {
+    return false;
+  }
+  return NAMED_COMPETING_OPTION_RE.test(opt);
+}
+
+/**
+ * Strips surrounding `[...]` and redundant leading `PART 1:` / `SECTION A:` prefixes
+ * so `QuotationDocument` renders `"PART 1: MEDIA FILTRATION"` cleanly without doubling.
+ */
+export function cleanExtractedSectionHeading(raw?: string | null): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  const wrapped = s.match(/^\[\s*([^\[\]]{1,140})\s*\]$/);
+  if (wrapped) s = wrapped[1].trim();
+  if (/^(?:opt\.?|optional(?:\s*\/\s*add-?on)?|add-?on)$/i.test(s)) {
+    return '';
+  }
+  const prefixed = s.match(SECTION_HEADER_PREFIX_RE);
+  if (prefixed && prefixed[1] && prefixed[1].trim().length >= 2) {
+    s = prefixed[1].trim();
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Detects bogus section-header-only rows emitted by an LLM (e.g. `{ item_name: "PART 1: MEDIA FILTRATION", unit_price: 0 }`)
+ * so they can be stripped from line_items and propagated into subsequent items' `section` field.
+ */
+export function extractStandaloneSectionHeaderTitle(item: any): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const name = fixEngineeringTypos(String(item.item_name || item.name || '').trim());
+  if (!name) return null;
+  const match = name.match(SECTION_HEADER_PREFIX_RE);
+  if (!match || !match[1]) return null;
+
+  const price =
+    Number(item.unit_price) ||
+    Number(item.unit_price_aed) ||
+    Number(item.price) ||
+    Number(item.unitPrice) ||
+    Number(item.total_price) ||
+    0;
+  const hasSubs =
+    (Array.isArray(item.sub_components) && item.sub_components.length > 0) ||
+    (Array.isArray(item.included_items) && item.included_items.length > 0);
+  const hasAttrs = Array.isArray(item.attributes) && item.attributes.length > 0;
+  const hasSpecs = Boolean(
+    String(item.brand_make || item.brand || item.make || '').trim() ||
+      String(item.model_part_no || item.model || '').trim() ||
+      String(item.description || '').trim()
+  );
+  if (price > 0 || hasSubs || hasAttrs || hasSpecs) {
+    return null;
+  }
+  const cleaned = cleanExtractedSectionHeading(name);
+  return cleaned || null;
+}
+
 /**
  * Pure deterministic post-processor for AI-extracted enquiry/proposal line items.
  * Safe to run both immediately after Gemini JSON extraction (`aiExtractionClient.ts`)
@@ -955,10 +1034,44 @@ export function normalizeExtractedLineItems(
   const globalDelivery = String(options?.globalDeliveryPeriod || '').trim();
   const hasConcreteGlobalDelivery = Boolean(globalDelivery && !isGenericGlobalDeliveryPhrase(globalDelivery));
 
-  return rawLineItems.map((rawItem: any) => {
+  let propagatedSection = '';
+  const results: NormalizedExtractedLineItem[] = [];
+
+  for (const rawItem of rawLineItems) {
+    const standaloneHeader = extractStandaloneSectionHeaderTitle(rawItem);
+    if (standaloneHeader) {
+      propagatedSection = standaloneHeader;
+      continue;
+    }
+
     const item = rawItem && typeof rawItem === 'object' ? { ...rawItem } : {};
     const itemName = fixEngineeringTypos(String(item.item_name || item.name || '').trim());
     const rawDesc = fixEngineeringTypos(String(item.description || '').trim());
+
+    const explicitSection = cleanExtractedSectionHeading(
+      item.section || item.section_name || item.part_name || item.part || ''
+    );
+    if (explicitSection) {
+      propagatedSection = explicitSection;
+    }
+    const resolvedSection = explicitSection || propagatedSection || '';
+
+    const rawOptCandidate = String(
+      item.option_designation || item.option || item.option_group || ''
+    ).trim();
+    const isCompetingOption = isCompetingOptionLabel(rawOptCandidate);
+    const hasOptionalFlagOrMarker =
+      Boolean(item.is_optional || item.isOptional) ||
+      (!isCompetingOption && OPTIONAL_LABEL_RE.test(rawOptCandidate)) ||
+      OPTIONAL_ITEM_TEXT_RE.test(itemName);
+    const resolvedIsOptional = hasOptionalFlagOrMarker && !isCompetingOption;
+    const resolvedOptionDesignation = isCompetingOption
+      ? rawOptCandidate
+      : resolvedIsOptional
+      ? ''
+      : rawOptCandidate && !/^default\s*\/\s*included$/i.test(rawOptCandidate)
+      ? rawOptCandidate
+      : '';
     const qty = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
     const rawUnitPrice =
       Number(item.unit_price) ||
@@ -1237,10 +1350,14 @@ export function normalizeExtractedLineItems(
 
     const normalizedUnit = String(item.unit || item.uom || '').trim() || (isComposite ? 'Set' : 'Nos');
 
-    return {
+    results.push({
       ...item,
       item_name: itemName,
       description: finalDescription,
+      ...(resolvedSection ? { section: resolvedSection } : {}),
+      ...(resolvedIsOptional ? { is_optional: true } : { is_optional: undefined }),
+      option_designation: resolvedOptionDesignation,
+      option: resolvedOptionDesignation,
       quantity: qty,
       unit: normalizedUnit,
       unit_price: rawUnitPrice,
@@ -1256,6 +1373,8 @@ export function normalizeExtractedLineItems(
         : {}),
       sub_components: isComposite ? finalSubs : undefined,
       attributes: finalParentAttrs
-    };
-  });
+    });
+  }
+
+  return results;
 }

@@ -65,7 +65,8 @@ import {
 import {
   computeSectionSubtotals,
   resolveSectionHeaderForItem,
-  estimateSectionHeaderHeightMm
+  estimateSectionHeaderHeightMm,
+  isNamedOptionGroup
 } from '../../utils/quotationEngine';
 import {
   QuotationTokenContext,
@@ -1472,7 +1473,7 @@ export function splitLineItemsIntoChunks(
   const optionCounters: Record<string, number> = {};
   const annotatedItems: QuotationLineItem[] = lineItems.map((item, idx) => {
     const optRaw = String(item.option || item.option_group || '').trim();
-    const optKey = /^option\s*[a-z0-9]/i.test(optRaw) ? optRaw.toLowerCase() : 'baseline';
+    const optKey = isNamedOptionGroup(optRaw) ? optRaw.toLowerCase() : 'baseline';
     optionCounters[optKey] = (optionCounters[optKey] || 0) + 1;
     const subs = Array.isArray(item.sub_components)
       ? item.sub_components.map((sub, sIdx) => ({
@@ -1503,7 +1504,7 @@ export function splitLineItemsIntoChunks(
   const distinctOptionKeys = new Set(
     annotatedItems.map((it) => {
       const optRaw = String(it.option || it.option_group || '').trim();
-      return /^option\s*[a-z0-9]/i.test(optRaw) ? optRaw.toLowerCase() : 'baseline';
+      return isNamedOptionGroup(optRaw) ? optRaw.toLowerCase() : 'baseline';
     })
   );
   const shouldSplitByOptionTables =
@@ -1538,7 +1539,7 @@ export function splitLineItemsIntoChunks(
 
     const optRaw = String(item.option || item.option_group || '').trim();
     const sectionGroupKey = shouldSplitByOptionTables
-      ? /^option\s*[a-z0-9]/i.test(optRaw)
+      ? isNamedOptionGroup(optRaw)
         ? optRaw.toLowerCase()
         : 'baseline'
       : 'all';
@@ -5450,29 +5451,34 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
     if (resolvedMode === 'logo_only') {
       return (
         <div
-          className={`compact-running-header flex justify-between items-center ${dividerClass} ${
+          className={`compact-running-header flex justify-between items-center gap-3 ${dividerClass} ${
             isAnnexVariant ? 'mb-2' : 'mb-3'
           } w-full bg-white ${extraClass}`}
           style={{ minHeight: `${Math.max(24, contLogoHeight + 6)}px` }}
         >
-          <div className="flex items-center">
+          <div className="flex items-center flex-shrink-0">
             {showLogo && headerBranding.activeLogoUrl && !logoLoadFailed && (
               <img
                 src={headerBranding.activeLogoUrl}
                 alt={senderEntityName || ''}
                 style={{ height: `${contLogoHeight}px`, maxWidth: '160px' }}
-                className="w-auto object-contain shrink-0"
+                className="w-auto object-contain flex-shrink-0"
                 onError={() => setLogoLoadFailed(true)}
               />
             )}
           </div>
           {effectiveOverride?.customTitle ? (
-            <div className={`${typoScale.sub} text-slate-600 font-medium truncate max-w-[260px] text-center px-2`}>
+            <div className={`${typoScale.sub} text-slate-600 font-medium truncate min-w-0 flex-1 text-center px-2`}>
               {effectiveOverride.customTitle}
             </div>
           ) : null}
           {rightText && (
-            <div className={`${typoScale.micro} text-slate-500 font-mono text-right shrink-0`}>
+            <div
+              className={`${typoScale.micro} text-slate-500 font-mono text-right min-w-0 truncate ${
+                effectiveOverride?.customTitle ? 'max-w-[44%]' : 'max-w-[60%]'
+              }`}
+              title={rightText}
+            >
               {rightText}
             </div>
           )}
@@ -5490,13 +5496,13 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
 
     return (
       <div
-        className={`compact-running-header flex justify-between items-center ${dividerClass} ${
+        className={`compact-running-header flex justify-between items-center gap-3 ${dividerClass} ${
           isAnnexVariant ? 'mb-2' : 'mb-3'
         } w-full bg-white ${extraClass}`}
         style={{ minHeight: `${Math.max(26, contLogoHeight + 6)}px` }}
       >
         {/* Left: Mini Logo + Company Legal/Short Name */}
-        <div className={`flex items-center min-w-0 ${isAnnexVariant ? 'max-w-[34%]' : 'max-w-[38%]'}`}>
+        <div className={`flex items-center flex-shrink-0 min-w-0 ${isAnnexVariant ? 'max-w-[34%]' : 'max-w-[36%]'}`}>
           {showLogo && headerBranding.activeLogoUrl && !logoLoadFailed && (
             <img
               src={headerBranding.activeLogoUrl}
@@ -5505,31 +5511,39 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                 height: `${contLogoHeight}px`,
                 maxWidth: isAnnexVariant ? '110px' : '130px'
               }}
-              className="w-auto object-contain mr-2 shrink-0"
+              className="w-auto object-contain mr-2 flex-shrink-0"
               onError={() => setLogoLoadFailed(true)}
             />
           )}
           {showCompanyName && (
-            <div className={`${typoScale.sub} font-bold text-slate-800 tracking-tight uppercase truncate`}>
+            <div className={`${typoScale.sub} font-bold text-slate-800 tracking-tight uppercase truncate min-w-0`}>
               {senderEntityName || 'Company'}
             </div>
           )}
         </div>
 
         {/* Middle: Custom Title / Annex Title / Project Subject */}
-        <div
-          className={
-            isAnnexVariant
-              ? `${typoScale.sub} font-bold uppercase tracking-wide truncate max-w-[42%] text-center px-2`
-              : `${typoScale.sub} text-slate-600 font-medium truncate max-w-[260px] text-center px-2`
-          }
-          style={isAnnexVariant ? { color: accentColor } : undefined}
-        >
-          {centerText}
-        </div>
+        {centerText ? (
+          <div
+            className={
+              isAnnexVariant
+                ? `${typoScale.sub} font-bold uppercase tracking-wide truncate min-w-0 flex-1 text-center px-2`
+                : `${typoScale.sub} text-slate-600 font-medium truncate min-w-0 flex-1 text-center px-2`
+            }
+            style={isAnnexVariant ? { color: accentColor } : undefined}
+            title={centerText}
+          >
+            {centerText}
+          </div>
+        ) : null}
 
         {/* Right: Date, Quote Ref, Page indicator or Custom Right Metadata */}
-        <div className={`${typoScale.micro} text-slate-500 font-mono text-right shrink-0`}>
+        <div
+          className={`${typoScale.micro} text-slate-500 font-mono text-right min-w-0 truncate ${
+            centerText ? 'max-w-[42%]' : 'max-w-[58%]'
+          }`}
+          title={rightText}
+        >
           {rightText}
         </div>
       </div>
@@ -6849,7 +6863,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                   (it as any).classification === 'Discount / Rebate';
                 const lineVal = isDiscount ? -Math.abs(rawVal) : rawVal;
 
-                if (/^option\s*[a-z0-9]/i.test(rawOpt)) {
+                if (isNamedOptionGroup(rawOpt)) {
                   optionSummaryMap.set(rawOpt, (optionSummaryMap.get(rawOpt) || 0) + lineVal);
                   if (!optLower.includes('optional') && !optLower.includes('add-on')) {
                     combinedNonAddonSubtotal += lineVal;
@@ -11472,7 +11486,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
       if (resolvedRecipientConfig.offerCardWidth !== '100' && refLen > 24) {
         return 'text-xs sm:text-sm tracking-tight break-all';
       }
-      return typoScale.quoteRef;
+      return `${typoScale.quoteRef} break-words`;
     };
 
     const renderOfferCard = () => {
@@ -11510,7 +11524,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
             <div className={`${isMinimal ? 'pb-1' : 'pb-1.5 border-b border-slate-200/60'} flex items-center justify-between gap-2`}>
               <span
                 onClick={isInteractive ? (e) => { e.stopPropagation(); onSelectSection?.('quote_meta', 'offer_heading'); } : undefined}
-                className={`${typoScale.heading} uppercase tracking-wider font-extrabold ${offerHeadingFmt.className}`}
+                className={`${typoScale.heading} uppercase tracking-wider font-extrabold shrink-0 ${offerHeadingFmt.className}`}
                 style={{ color: themePalette.textAccent, ...offerHeadingFmt.style }}
               >
                 <EditableCanvasText
@@ -11522,10 +11536,10 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                   rawFieldValues={inlineRawFieldValues}
                 />
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-end gap-2 min-w-0 flex-1">
                 <span
                   onClick={isInteractive ? (e) => { e.stopPropagation(); onSelectSection?.('quote_meta', 'offer_quote_ref'); } : undefined}
-                  className={`${typoScale.quoteRef} font-mono font-bold text-slate-900 ${offerRefFmt.className}`}
+                  className={`${typoScale.quoteRef} font-mono font-bold text-slate-900 break-words min-w-0 text-right leading-tight ${offerRefFmt.className}`}
                   style={offerRefFmt.style}
                 >
                   <EditableCanvasText
@@ -11538,7 +11552,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                   />
                 </span>
                 {showRevBadge && (
-                  <span className={`${typoScale.sub} font-mono font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80`}>
+                  <span className={`${typoScale.sub} font-mono font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80 shrink-0`}>
                     {revBadgeText}
                   </span>
                 )}
@@ -11628,7 +11642,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                   className={`py-1.5 text-center ${offerRefFmt.className}`}
                   style={offerRefFmt.style}
                 >
-                  <div className={`${getOfferCardRefFontClass(activeOfferRefStr)} font-mono font-bold text-slate-900`}>
+                  <div className={`${getOfferCardRefFontClass(activeOfferRefStr)} font-mono font-bold text-slate-900 break-words leading-tight`}>
                     <EditableCanvasText
                       value={rawOfferRefStr}
                       renderedDisplay={activeOfferRefStr}
@@ -12966,7 +12980,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
         hasOptionalOrAddonItems = true;
       }
 
-      if (/^option\s*[a-z0-9]/i.test(optRaw)) {
+      if (isNamedOptionGroup(optRaw)) {
         const existingMatch = distinctOptionGroupsAll.find(
           (g) => g.toLowerCase() === optRaw.toLowerCase()
         );
@@ -13009,7 +13023,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
       }
       itemsOnSheet.forEach((it) => {
         const optRaw = String(it.option || it.option_group || '').trim();
-        const key = /^option\s*[a-z0-9]/i.test(optRaw) ? optRaw.toLowerCase() : 'baseline';
+        const key = isNamedOptionGroup(optRaw) ? optRaw.toLowerCase() : 'baseline';
         finalChunkIndexByOptionKey[key] = sIdx;
         if (firstChunkIndexByOptionKey[key] === undefined) {
           firstChunkIndexByOptionKey[key] = sIdx;
@@ -13062,7 +13076,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
           }> = [];
           const baselineWithoutOption = pageItems.filter((it) => {
             const opt = String(it.option || it.option_group || '').trim();
-            return !/^option\s*[a-z0-9]/i.test(opt);
+            return !isNamedOptionGroup(opt);
           });
           if (baselineWithoutOption.length > 0) {
             const isBaselineCont =
@@ -13104,7 +13118,15 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
           {
             optionKey: 'all',
             optionBannerTitle:
-              distinctOptionGroupsAll.length === 1 && resolvedOptionDisplayMode !== 'combined_table'
+              distinctOptionGroupsAll.length === 1 &&
+              isNamedOptionGroup(distinctOptionGroupsAll[0]) &&
+              resolvedOptionDisplayMode !== 'combined_table' &&
+              !rawLineItems.some(
+                (it) =>
+                  !it.isCompositeContinuation &&
+                  !isOptionalQuotationLineItem(it) &&
+                  !isNamedOptionGroup(String(it.option || it.option_group || '').trim())
+              )
                 ? (() => {
                     const singleOpt = distinctOptionGroupsAll[0];
                     const lowerSingle = singleOpt.toLowerCase();
@@ -13404,7 +13426,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                     if (rawIt.isCompositeContinuation) return false;
                     if (shouldSplitByOptionTables) {
                       const opt = String(rawIt.option || rawIt.option_group || '').trim();
-                      const key = /^option\s*[a-z0-9]/i.test(opt) ? opt.toLowerCase() : 'baseline';
+                      const key = isNamedOptionGroup(opt) ? opt.toLowerCase() : 'baseline';
                       if (key !== normGroupKey) return false;
                     }
                     const effMode = resolveItemEffectiveLayout(rawIt);
@@ -13672,7 +13694,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                               if (!cand || cand.isCompositeContinuation) continue;
                               if (shouldSplitByOptionTables) {
                                 const opt = String(cand.option || cand.option_group || '').trim();
-                                const key = /^option\s*[a-z0-9]/i.test(opt) ? opt.toLowerCase() : 'baseline';
+                                const key = isNamedOptionGroup(opt) ? opt.toLowerCase() : 'baseline';
                                 if (key !== normGroupKey) continue;
                               }
                               return cand;

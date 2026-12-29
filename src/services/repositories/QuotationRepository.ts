@@ -28,6 +28,7 @@ import {
   calculateOptionalItemsTotals,
   OptionalTotalsResult
 } from '../../utils/optionalTotals';
+import { isNamedOptionGroup } from '../../utils/quotationEngine';
 
 export const DEFAULT_QUOTATION_BLOCKS: QuotationBlockConfig[] = [
   { id: 'terms', type: 'terms', title: 'Commercial Terms & Conditions', is_visible: true, enabled: true, placement: 'left', width: '50', style: 'framed', fontScale: 'standard', padding: 'standard', order: 1 },
@@ -163,7 +164,7 @@ export class QuotationRepository {
       if (optLower.includes('optional') || optLower.includes('add-on')) {
         return true;
       }
-      if (item.is_optional && !/^option\s*[a-z0-9]/i.test(opt)) {
+      if (item.is_optional && !isNamedOptionGroup(opt)) {
         return true;
       }
       return Boolean(item.is_optional);

@@ -8,6 +8,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { collection, onSnapshot, query, orderBy, doc, writeBatch, updateDoc, where, or, documentId, limit } from 'firebase/firestore';
 import { Company, Contact, Enquiry, Invite, AuditLog, Salesperson, UserProfile, Product, Project, DropdownOption, Workspace, CallLogEntry, CallStatus, WORKSPACE_STORAGE_KEY } from './types';
 export { WORKSPACE_STORAGE_KEY };
+import { filterRecordsForWorkspace } from './utils/backupIsolation';
 import {
   ActivityLauncherProvider,
   InitiateActivityOptions,
@@ -852,6 +853,43 @@ export default function App() {
       return wId === activeWorkspace.id || (!wId && isDefaultWorkspace);
     });
   }, [callLogs, activeWorkspace.id, isDefaultWorkspace]);
+
+  // Strict active-workspace audit trail isolation (never leak cross-workspace or unassigned logs)
+  const workspaceAuditLogs = useMemo(() => {
+    return filterRecordsForWorkspace(auditLogs, activeWorkspace?.id, {
+      includeDeleted: true
+    });
+  }, [auditLogs, activeWorkspace?.id]);
+
+  // Strictly active-workspace-scoped arrays for CloudSyncHub backups (preserving active-workspace trash so optional trash toggle works without cross-workspace leaks)
+  const backupScopedCompanies = useMemo(
+    () => filterRecordsForWorkspace(companies, activeWorkspace?.id, { includeDeleted: true }),
+    [companies, activeWorkspace?.id]
+  );
+  const backupScopedContacts = useMemo(
+    () => filterRecordsForWorkspace(contacts, activeWorkspace?.id, { includeDeleted: true }),
+    [contacts, activeWorkspace?.id]
+  );
+  const backupScopedEnquiries = useMemo(
+    () => filterRecordsForWorkspace(enquiries, activeWorkspace?.id, { includeDeleted: true }),
+    [enquiries, activeWorkspace?.id]
+  );
+  const backupScopedCallLogs = useMemo(
+    () => filterRecordsForWorkspace(callLogs, activeWorkspace?.id, { includeDeleted: true }),
+    [callLogs, activeWorkspace?.id]
+  );
+  const backupScopedProducts = useMemo(
+    () => filterRecordsForWorkspace(products, activeWorkspace?.id, { includeDeleted: true }),
+    [products, activeWorkspace?.id]
+  );
+  const backupScopedSalespersons = useMemo(
+    () => filterRecordsForWorkspace(salespersons, activeWorkspace?.id, { includeDeleted: true }),
+    [salespersons, activeWorkspace?.id]
+  );
+  const backupScopedProjects = useMemo(
+    () => filterRecordsForWorkspace(projects, activeWorkspace?.id, { includeDeleted: true }),
+    [projects, activeWorkspace?.id]
+  );
 
   const currentUserInitials = useMemo(() => {
     return user?.initials || (user?.full_name ? user.full_name.split(' ').map((n) => n[0]).join('').toUpperCase() : '') || user?.username || '';
@@ -2293,14 +2331,16 @@ export default function App() {
 
             <Suspense fallback={null}>
               <CloudSyncHub
-                companies={companies}
-                contacts={contacts}
-                enquiries={enquiries}
-                callLogs={callLogs}
-                products={products}
-                salespersons={salespersons}
+                companies={backupScopedCompanies}
+                contacts={backupScopedContacts}
+                enquiries={backupScopedEnquiries}
+                callLogs={backupScopedCallLogs}
+                auditLogs={workspaceAuditLogs}
+                products={backupScopedProducts}
+                salespersons={backupScopedSalespersons}
+                projects={backupScopedProjects}
                 enquirySources={enquirySources}
-                productCategories={productCategories}
+                productCategories={workspaceProductCategories}
                 units={units}
                 user={user}
                 activeWorkspace={activeWorkspace}
@@ -2308,6 +2348,7 @@ export default function App() {
                 setContacts={setContacts}
                 setEnquiries={setEnquiries}
                 setCallLogs={setCallLogs}
+                setAuditLogs={setAuditLogs}
                 setProducts={setProducts}
                 setSalespersons={setSalespersons}
                 setEnquirySources={setEnquirySources}
@@ -2597,9 +2638,10 @@ export default function App() {
             companies={workspaceCompanies}
             contacts={workspaceContacts}
             salespersons={workspaceSalespersons}
+            projects={backupScopedProjects}
             invites={invites}
-            callLogs={callLogs}
-            auditLogs={auditLogs}
+            callLogs={backupScopedCallLogs}
+            auditLogs={workspaceAuditLogs}
             setEnquirySources={setEnquirySources}
             setProductCategories={setProductCategories}
             setUnits={setUnits}

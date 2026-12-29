@@ -54,13 +54,15 @@ REQUIRED JSON OUTPUT FORMAT:
       "item_type": "product",
       "charge_type": null,
       "product_type": null,
+      "section": null,
       "item_name": null,
       "description": null,
       "brand_make": null,
       "model_part_no": null,
       "country_of_origin": null,
       "lead_time_note": null,
-      "option_designation": "Default / Included",
+      "is_optional": false,
+      "option_designation": "",
       "quantity": null,
       "unit": null,
       "unit_price": null,
@@ -190,12 +192,18 @@ HIGH-PRECISION EXTRACTION RULES FOR ENTITIES, CONTACTS & COMMERCIAL TERMS:
 6. DATES & RECEIVED DATE LOGIC:
    - received_date: Explicitly prioritize the ACTUAL date the enquiry was submitted or sent by the client (e.g., extract "2026-08-07" from the phrase "email enquiry dated 07/08/2026"). DO NOT default to the document's generation or print date unless absolutely no other submitted/sent date exists.
 
-7. DYNAMIC OPTION & ADD-ON DETECTION RULES:
-   - Detect table section headings, banners, or subheadings such as "OPTION A", "OPTION B", "OPTION C", "ALTERNATIVE 1", "OPTION 1", etc.
-   - For all products appearing under an option heading, set item "option_designation" dynamically to that exact option label (e.g., "Option A", "Option B", "Option C").
-   - If an item description contains "OPTIONAL", "ADD-ON", "RECOMMENDED SPARES", "STANDBY UNIT (OPTIONAL)", or is clearly presented as an elective extra rather than a core deliverable, set "option_designation" to "Optional / Add-On".
-   - For standard components without an explicit option section, set "option_designation" to "Default / Included".
-   - Set document-level commercial scope "option" field: if multiple options (Option A, B, etc.) are detected, set to "Multi-Option (A/B/C)"; otherwise set to "None / Single Option".
+7. PART / SECTION HEADINGS, OPTIONAL ITEMS & MULTI-OPTION PACKAGES:
+   - MULTI-PART SECTION HEADINGS (CRITICAL): When the RFQ/BOQ/quotation organizes items under numbered or lettered section headings such as "PART 1: MEDIA FILTRATION", "PART 2: CHEMICAL DOSING SYSTEM", "SECTION A: SWRO PLANT", "SECTION 2 - BOOSTER PUMPS", or "GROUP 1: PRE-TREATMENT":
+     * Extract the clean section title (WITHOUT repeating the "PART 1:" / "SECTION A:" prefix, e.g. "MEDIA FILTRATION", "CHEMICAL DOSING SYSTEM") into every child item's "section" field.
+     * NEVER create a bogus zero-price line item row for the section heading itself — section headings belong ONLY in each child item's "section" field.
+     * If the document has no multi-part/section headings, leave "section" as null.
+   - SINGLE OPTIONAL / ADD-ON ITEMS (CRITICAL): If an individual item is tagged "[Opt]", "(Optional)", "OPTIONAL", "ADD-ON", "RECOMMENDED SPARES", or "STANDBY UNIT (OPTIONAL)" (an elective extra alongside normal items rather than a competing Option A vs Option B package):
+     * Set "is_optional": true on that item ONLY.
+     * Leave "option_designation" as "" (empty string) — DO NOT put "Optional / Add-On" into "option_designation" unless the item actually belongs to a competing option package.
+   - COMPETING MULTI-OPTION PACKAGES ONLY: Detect table banners/headings for competing commercial alternatives such as "OPTION A", "OPTION B", "OPTION C", "OPTION 1", "OPTION 2", "ALTERNATIVE 1".
+     * For items under a competing option banner, set "option_designation" to that exact package label (e.g., "Option A", "Option B", "Option C").
+     * For standard baseline items not under a competing option package, leave "option_designation" as "" (empty string) and "is_optional": false.
+     * Set document-level commercial scope "option" field: if 2+ competing packages (Option A, B, etc.) are detected, set to "Multi-Option (A/B/C)"; otherwise set to "None / Single Option".
 
 8. FEW-SHOT TRAINING EXAMPLES FOR ACCURATE EXTRACTION:
    Example Input:

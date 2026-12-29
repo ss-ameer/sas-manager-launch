@@ -844,6 +844,75 @@ test('Track U14: resolveExtractedIncludedItemsScaling handles undefined flags cl
   assert.strictEqual(perUnitDetected.scale_sub_components_with_parent, true);
 });
 
+test('PART N section extraction: strips bogus zero-price heading rows, propagates clean section names, and isolates single optional items', () => {
+  const normalized = normalizeExtractedLineItems([
+    {
+      item_name: 'PART 1: MEDIA FILTRATION',
+      quantity: 1,
+      unit_price: 0
+    },
+    {
+      item_name: 'Duplex Multimedia Filter',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 45000,
+      option_designation: 'Default / Included'
+    },
+    {
+      item_name: '[Opt] Spare Filter Media Bag',
+      quantity: 2,
+      unit: 'Nos',
+      unit_price: 1800,
+      option_designation: 'Optional / Add-On'
+    },
+    {
+      item_name: 'PART 2: CHEMICAL DOSING SYSTEM',
+      quantity: 1,
+      unit_price: 0
+    },
+    {
+      item_name: 'Antiscalant Dosing Skid',
+      section: 'PART 2: CHEMICAL DOSING SYSTEM',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 12500
+    },
+    {
+      item_name: 'High-Spec Alternative Skid',
+      section: 'CHEMICAL DOSING SYSTEM',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 19500,
+      option_designation: 'Option B'
+    }
+  ]);
+
+  // Bogus PART 1 and PART 2 zero-price heading rows are stripped (4 real items remain)
+  assert.strictEqual(normalized.length, 4);
+  assert.strictEqual(normalized[0].item_name, 'Duplex Multimedia Filter');
+  assert.strictEqual(normalized[0].section, 'MEDIA FILTRATION');
+  assert.strictEqual(normalized[0].is_optional, undefined);
+  assert.strictEqual(normalized[0].option_designation, '');
+
+  // Single [Opt] / Optional / Add-On item becomes is_optional: true with blank option_designation
+  assert.strictEqual(normalized[1].item_name, '[Opt] Spare Filter Media Bag');
+  assert.strictEqual(normalized[1].section, 'MEDIA FILTRATION');
+  assert.strictEqual(normalized[1].is_optional, true);
+  assert.strictEqual(normalized[1].option_designation, '');
+  assert.strictEqual(normalized[1].option, '');
+
+  // Explicit PART 2: prefix on section is stripped cleanly so QuotationDocument never doubles "PART 2: PART 2:"
+  assert.strictEqual(normalized[2].item_name, 'Antiscalant Dosing Skid');
+  assert.strictEqual(normalized[2].section, 'CHEMICAL DOSING SYSTEM');
+  assert.strictEqual(normalized[2].is_optional, undefined);
+
+  // Competing Option B package is preserved intact
+  assert.strictEqual(normalized[3].item_name, 'High-Spec Alternative Skid');
+  assert.strictEqual(normalized[3].section, 'CHEMICAL DOSING SYSTEM');
+  assert.strictEqual(normalized[3].option_designation, 'Option B');
+  assert.strictEqual(normalized[3].is_optional, undefined);
+});
+
 (async () => {
   for (const run of pendingAsyncTests) {
     await run();

@@ -407,6 +407,7 @@ export function sanitizeFilenamePart(
   const cleaned = String(raw ?? '')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     .replace(/[/\\:*?"<>|]/g, '')
+    .replace(/\.{2,}/g, '_')
     .trim()
     .replace(/\s+/g, '_')
     .replace(/_+/g, '_')
