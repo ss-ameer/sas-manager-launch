@@ -1876,6 +1876,8 @@ export function resolveQuotationTokens(
   return cleanDanglingSeparators(output);
 }
 
+export const MAX_PDF_FILENAME_LENGTH = 120;
+
 /**
  * Resolves a customizable PDF filename pattern (e.g. "@quote_short_ref_@company_brand Proposal for @subject. @client_code")
  * into a safe, valid, and clean filename without illegal filesystem characters.
@@ -1948,6 +1950,13 @@ export function resolvePdfFilename(
 
   // Strip leading and trailing punctuation
   resolved = resolved.replace(/^[._\-\s]+|[._\-\s]+$/g, '');
+
+  // Cap filename length cleanly without leaving trailing dots, spaces, hyphens, or underscores
+  if (resolved.length > MAX_PDF_FILENAME_LENGTH) {
+    resolved = resolved
+      .slice(0, MAX_PDF_FILENAME_LENGTH)
+      .replace(/[._\-\s]+$/g, '');
+  }
 
   return resolved || 'Quotation_Proposal';
 }

@@ -8723,8 +8723,26 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   }, [pdfFilenamePattern, studioTokenContext]);
 
   const [isPrintPortalMounted, setIsPrintPortalMounted] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const isPrintingRef = useRef(false);
   const isProgrammaticPrintRef = useRef(false);
   const previousDocTitleRef = useRef<string | null>(null);
+  const printFallbackTimerRef = useRef<number | null>(null);
+
+  const releasePrintLifecycle = useCallback(() => {
+    if (printFallbackTimerRef.current !== null) {
+      window.clearTimeout(printFallbackTimerRef.current);
+      printFallbackTimerRef.current = null;
+    }
+    if (previousDocTitleRef.current !== null) {
+      document.title = previousDocTitleRef.current;
+      previousDocTitleRef.current = null;
+    }
+    isProgrammaticPrintRef.current = false;
+    isPrintingRef.current = false;
+    setIsPrinting(false);
+    setIsPrintPortalMounted(false);
+  }, []);
 
   // Native Ctrl+P / Cmd+P support (P0-2): mount #quotation-print-portal synchronously on beforeprint
   // and unmount cleanly on afterprint so native browser print produces the exact clean A4 document.
@@ -8750,12 +8768,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     };
 
     const handleAfterPrint = () => {
-      if (previousDocTitleRef.current !== null) {
-        document.title = previousDocTitleRef.current;
-        previousDocTitleRef.current = null;
-      }
-      isProgrammaticPrintRef.current = false;
-      setIsPrintPortalMounted(false);
+      releasePrintLifecycle();
     };
 
     window.addEventListener('beforeprint', handleBeforePrint);
@@ -8763,67 +8776,102 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     return () => {
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
+      if (printFallbackTimerRef.current !== null) {
+        window.clearTimeout(printFallbackTimerRef.current);
+        printFallbackTimerRef.current = null;
+      }
       if (previousDocTitleRef.current !== null) {
         document.title = previousDocTitleRef.current;
         previousDocTitleRef.current = null;
       }
       isProgrammaticPrintRef.current = false;
+      isPrintingRef.current = false;
     };
-  }, [resolvedPdfFilename]);
+  }, [resolvedPdfFilename, releasePrintLifecycle]);
 
   const triggerPrintAfterImagesDecode = useCallback(async () => {
+    if (isPrintingRef.current) return;
+    isPrintingRef.current = true;
+    setIsPrinting(true);
     isProgrammaticPrintRef.current = true;
     setIsPrintPortalMounted(true);
-    await new Promise<void>((resolve) =>
-      window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
-    );
+
     try {
-      const portalEl =
-        document.getElementById('quotation-print-portal') ||
-        document.getElementById('quotation-printable-document');
-      if (portalEl) {
-        const imgs = Array.from(portalEl.querySelectorAll('img'));
-        await Promise.all(
-          imgs.map((img) => {
-            if (img.complete && img.naturalWidth > 0) return Promise.resolve();
-            if (typeof img.decode === 'function') {
-              return img.decode().catch(() => {});
-            }
-            return new Promise<void>((resolve) => {
-              img.addEventListener('load', () => resolve(), { once: true });
-              img.addEventListener('error', () => resolve(), { once: true });
-              window.setTimeout(resolve, 1500);
-            });
-          })
-        );
+      await new Promise<void>((resolve) =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+      );
+
+      try {
+        const portalEl =
+          document.getElementById('quotation-print-portal') ||
+          document.getElementById('quotation-printable-document');
+        if (portalEl) {
+          const imgs = Array.from(portalEl.querySelectorAll('img')).filter((img) => {
+            const src = img.getAttribute('src') || '';
+            return Boolean(src.trim());
+          });
+          const PER_IMAGE_TIMEOUT_MS = 2500;
+          await Promise.all(
+            imgs.map((img) => {
+              if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+              return new Promise<void>((resolve) => {
+                let settled = false;
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  window.clearTimeout(timerId);
+                  resolve();
+                };
+                const timerId = window.setTimeout(finish, PER_IMAGE_TIMEOUT_MS);
+                if (typeof img.decode === 'function') {
+                  img.decode().then(finish, finish);
+                } else {
+                  const onDone = () => {
+                    img.removeEventListener('load', onDone);
+                    img.removeEventListener('error', onDone);
+                    finish();
+                  };
+                  img.addEventListener('load', onDone, { once: true });
+                  img.addEventListener('error', onDone, { once: true });
+                }
+              });
+            })
+          );
+        }
+      } catch {
+        // ignore image decode timeout
+      }
+
+      if (!isPrintingRef.current) return;
+
+      if (previousDocTitleRef.current === null) {
+        previousDocTitleRef.current = document.title;
+      }
+      if (resolvedPdfFilename) {
+        document.title = resolvedPdfFilename;
+      }
+
+      window.print();
+      // Fallback cleanup in case the environment never fires `afterprint`
+      if (isPrintingRef.current) {
+        if (printFallbackTimerRef.current !== null) {
+          window.clearTimeout(printFallbackTimerRef.current);
+        }
+        printFallbackTimerRef.current = window.setTimeout(() => {
+          releasePrintLifecycle();
+        }, 4000);
       }
     } catch {
-      // ignore image decode timeout
+      releasePrintLifecycle();
     }
-    if (previousDocTitleRef.current === null) {
-      previousDocTitleRef.current = document.title;
-    }
-    if (resolvedPdfFilename) {
-      document.title = resolvedPdfFilename;
-    }
-    window.setTimeout(() => {
-      if (
-        previousDocTitleRef.current !== null &&
-        resolvedPdfFilename &&
-        document.title === resolvedPdfFilename
-      ) {
-        document.title = previousDocTitleRef.current;
-        previousDocTitleRef.current = null;
-      }
-    }, 3000);
-    window.print();
-  }, [resolvedPdfFilename]);
+  }, [resolvedPdfFilename, releasePrintLifecycle]);
 
   const handleRequestPrint = useCallback(() => {
+    if (isPrintingRef.current) return;
     if (unknownAtTokens.length > 0) {
       setPendingPrintWarnings(unknownAtTokens);
     } else {
-      triggerPrintAfterImagesDecode();
+      void triggerPrintAfterImagesDecode();
     }
   }, [unknownAtTokens, triggerPrintAfterImagesDecode]);
 
@@ -16208,12 +16256,17 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                     {/* Print Document (Pinned Primary CTA) */}
                     <button
                       type="button"
+                      disabled={isPrinting}
                       onClick={handleRequestPrint}
-                      className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-xs flex items-center gap-1.5 transition shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
+                      className={`px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-xs flex items-center gap-1.5 transition shadow-2xs whitespace-nowrap shrink-0 ${
+                        isPrinting ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                      }`}
                       title={`Print Document — ${resolvedPdfFilename}.pdf`}
                     >
                       <Printer className="w-3.5 h-3.5 text-white shrink-0" />
-                      <span>{bothDrawersOpen ? 'Print' : 'Print Document'}</span>
+                      <span>
+                        {isPrinting ? 'Preparing…' : bothDrawersOpen ? 'Print' : 'Print Document'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -16310,6 +16363,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                       onToggleBodyPageNumbering={handleToggleBodyPageNumbering}
                       onEditPageHeader={handleEditPageHeader}
                       showPageBreakGuides={showPageBreakGuides}
+                      disablePrintableId={true}
                     />
                   </div>
                 </div>

@@ -64,7 +64,8 @@ import {
 } from '../../utils/optionalTotals';
 import {
   computeSectionSubtotals,
-  resolveSectionHeaderForItem
+  resolveSectionHeaderForItem,
+  estimateSectionHeaderHeightMm
 } from '../../utils/quotationEngine';
 import {
   QuotationTokenContext,
@@ -1491,6 +1492,24 @@ export function splitLineItemsIntoChunks(
     };
   });
 
+  const resolvedOptionDisplayMode =
+    quoteObj?.option_display_mode ||
+    (quoteObj as any)?.presentation_preset?.option_display_mode ||
+    'all_separate_tables';
+  const multiPartSectionsSummary = computeSectionSubtotals(
+    annotatedItems,
+    resolvedOptionDisplayMode
+  );
+  const distinctOptionKeys = new Set(
+    annotatedItems.map((it) => {
+      const optRaw = String(it.option || it.option_group || '').trim();
+      return /^option\s*[a-z0-9]/i.test(optRaw) ? optRaw.toLowerCase() : 'baseline';
+    })
+  );
+  const shouldSplitByOptionTables =
+    resolvedOptionDisplayMode === 'all_separate_tables' && distinctOptionKeys.size > 1;
+  const lastItemByOptionGroup = new Map<string, QuotationLineItem>();
+
   const chunks: QuotationTableChunk[] = [];
   let currentItems: QuotationLineItem[] = [];
   let currentStartIndex = 0;
@@ -1517,12 +1536,35 @@ export function splitLineItemsIntoChunks(
     const subs = Array.isArray(item.sub_components) ? item.sub_components : [];
     const parentNum = item.parentItemNumber || idx + 1;
 
+    const optRaw = String(item.option || item.option_group || '').trim();
+    const sectionGroupKey = shouldSplitByOptionTables
+      ? /^option\s*[a-z0-9]/i.test(optRaw)
+        ? optRaw.toLowerCase()
+        : 'baseline'
+      : 'all';
+    const previousItemForSection = lastItemByOptionGroup.get(sectionGroupKey) || null;
+    const sectionHeaderInfo = resolveSectionHeaderForItem(
+      item,
+      previousItemForSection,
+      multiPartSectionsSummary
+    );
+    const sectionHeaderH = estimateSectionHeaderHeightMm(
+      sectionHeaderInfo,
+      fontScaleMultiplier
+    );
+    lastItemByOptionGroup.set(sectionGroupKey, item);
+
     if (subs.length === 0) {
       const itemH = estimateParentRowHeightMm(item);
       const rawBudgetMm = chunks.length === 0 ? SHEET_1_BUDGET_MM : CONTINUATION_SHEET_BUDGET_MM;
       const footerReserveMm = !isLastTopItem && hasAnyBomSetInTable ? TABLE_CONT_FOOTER_ROW_MM : 0;
       const budgetMm = rawBudgetMm - footerReserveMm;
-      if (autoPaginate && currentItems.length > 0 && runningHeightMm + itemH > budgetMm) {
+      // Account for PART N section divider height and push header + first item together to prevent orphans
+      if (
+        autoPaginate &&
+        currentItems.length > 0 &&
+        runningHeightMm + sectionHeaderH + itemH > budgetMm
+      ) {
         flushChunk(Math.max(1, parentNum - 1), idx);
       }
 
@@ -1532,7 +1574,7 @@ export function splitLineItemsIntoChunks(
         hasMoreSubComponentsAfter: false,
         subComponentStartIndex: 0
       });
-      runningHeightMm += itemH;
+      runningHeightMm += sectionHeaderH + itemH;
 
       if (item.page_break_after === true && !isLastTopItem) {
         flushChunk(parentNum, idx + 1);
@@ -1544,7 +1586,7 @@ export function splitLineItemsIntoChunks(
     const parentH = estimateParentRowHeightMm(item);
     const subHeights = subs.map((s) => estimateSubRowHeightMm(s));
     const firstSubH = subHeights[0] || 0;
-    const totalSetH = parentH + subHeights.reduce((a, b) => a + b, 0);
+    const totalSetH = sectionHeaderH + parentH + subHeights.reduce((a, b) => a + b, 0);
     const initialBudgetMm = chunks.length === 0 ? SHEET_1_BUDGET_MM : CONTINUATION_SHEET_BUDGET_MM;
     const initialMidSetReserveMm =
       runningHeightMm + totalSetH > initialBudgetMm
@@ -1553,11 +1595,11 @@ export function splitLineItemsIntoChunks(
         ? TABLE_CONT_FOOTER_ROW_MM
         : 0;
 
-    // Orphan-free Set header guard: keep parent Set header and first sub-row (1.1) together
+    // Orphan-free Set & Section header guard: keep PART N header, parent Set header, and first sub-row (1.1) together
     if (
       autoPaginate &&
       currentItems.length > 0 &&
-      runningHeightMm + parentH + firstSubH + initialMidSetReserveMm > initialBudgetMm
+      runningHeightMm + sectionHeaderH + parentH + firstSubH + initialMidSetReserveMm > initialBudgetMm
     ) {
       flushChunk(Math.max(1, parentNum - 1), idx);
     }
@@ -1571,7 +1613,7 @@ export function splitLineItemsIntoChunks(
       const subH = subHeights[sIdx];
       const activeBudgetMm = chunks.length === 0 ? SHEET_1_BUDGET_MM : CONTINUATION_SHEET_BUDGET_MM;
       const remainingSubsHeightFromHere =
-        (currentSliceSubs.length === 0 && !isContinuationSlice ? parentH : 0) +
+        (currentSliceSubs.length === 0 && !isContinuationSlice ? sectionHeaderH + parentH : 0) +
         subHeights.slice(sIdx).reduce((a, b) => a + b, 0);
       const setCanFinishOnThisSheet =
         runningHeightMm + remainingSubsHeightFromHere <=
@@ -1605,7 +1647,7 @@ export function splitLineItemsIntoChunks(
       }
 
       if (currentSliceSubs.length === 0 && !isContinuationSlice) {
-        runningHeightMm += parentH;
+        runningHeightMm += sectionHeaderH + parentH;
       }
       currentSliceSubs.push(sub);
       runningHeightMm += subH;
@@ -4056,6 +4098,8 @@ export interface QuotationDocumentProps {
   onToggleBodyPageNumbering?: (bodyPageNumber: number) => void;
   onEditPageHeader?: (sheetKey: string) => void;
   showPageBreakGuides?: boolean;
+  /** Suppresses `id="quotation-printable-document"` for on-screen previews when a dedicated print portal owns that ID. */
+  disablePrintableId?: boolean;
 }
 
 interface EditableCanvasTextProps {
@@ -4278,7 +4322,8 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
   inlineRawFieldValues,
   onToggleBodyPageNumbering,
   onEditPageHeader,
-  showPageBreakGuides = false
+  showPageBreakGuides = false,
+  disablePrintableId = false
 }: QuotationDocumentProps) => {
   const quotation = rawQuotation || EMPTY_QUOTATION;
   const [logoLoadFailed, setLogoLoadFailed] = React.useState(false);
@@ -15040,7 +15085,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
 
   return (
     <div
-      id="quotation-printable-document"
+      id={disablePrintableId ? undefined : 'quotation-printable-document'}
       className="quotation-document-container w-[210mm] min-w-[210mm] max-w-[210mm] shrink-0 flex-shrink-0 flex flex-col items-center bg-transparent text-slate-900 text-left print:p-0 print:bg-white print:w-[210mm] print:min-w-[210mm] print:max-w-none print:m-0 print:block"
       style={{ colorScheme: 'light' }}
     >

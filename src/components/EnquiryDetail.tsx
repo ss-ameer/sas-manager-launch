@@ -540,9 +540,20 @@ export default function EnquiryDetail({
   const [workspaceSupplierBills, setWorkspaceSupplierBills] = useState<SupplierBill[]>([]);
   const [isQuotationStudioOpen, setIsQuotationStudioOpen] = useState<boolean>(false);
   const [viewingQuotation, setViewingQuotation] = useState<Quotation | null>(null);
+  const [printingQuotation, setPrintingQuotation] = useState<Quotation | null>(null);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const isPrintingRef = useRef<boolean>(false);
+  const printCleanupRef = useRef<(() => void) | null>(null);
   const [showBulkApplyPopover, setShowBulkApplyPopover] = useState<boolean>(false);
   const [bulkDeliveryInput, setBulkDeliveryInput] = useState<string>('');
   const [bulkOriginInput, setBulkOriginInput] = useState<string>('');
+
+  // Ensure any active quick-print title override, listener, or timer is cleaned up on unmount
+  useEffect(() => {
+    return () => {
+      printCleanupRef.current?.();
+    };
+  }, []);
 
   // On-demand rehydration of IndexedDB blobs (logo, seal, signatures, line item media, flyer annexes) for viewing & quick-printing
   useEffect(() => {
@@ -3671,52 +3682,109 @@ export default function EnquiryDetail({
   );
 
   const handleOutsideQuickPrint = async (q: Quotation) => {
-    try {
-      const rehydrated = await rehydrateDocumentBlobsFromLocal(q);
-      const catalogHydratedItems = rehydrateLineItemsFromCatalog(rehydrated.line_items || [], products || []);
-      const enrichedItems = catalogHydratedItems.map((it, idx) => {
-        const matchingEnqItem =
-          (currentEnquiry.line_items || []).find(
-            (li) =>
-              (li.id && it.id && li.id === it.id) ||
-              (li.product_id && it.product_id && li.product_id === it.product_id) ||
-              (li.sku && it.sku && li.sku.trim().toLowerCase() === it.sku.trim().toLowerCase())
-          ) || (currentEnquiry.line_items || [])[idx];
-        const matchingProd = (products || []).find(
-          (p) =>
-            (it.product_id && p.id === it.product_id) ||
-            (matchingEnqItem?.product_id && p.id === matchingEnqItem.product_id) ||
-            (it.sku && p.sku && p.sku.trim().toLowerCase() === it.sku.trim().toLowerCase())
-        );
-        return {
-          ...it,
-          image_url: it.image_url || matchingEnqItem?.image_url || matchingProd?.image_url,
-          secondary_image_url:
-            it.secondary_image_url || matchingEnqItem?.secondary_image_url || matchingProd?.secondary_image_url,
-          brand_make: it.brand_make || matchingEnqItem?.brand_make || matchingProd?.brand_make || matchingProd?.brand,
-          model_part_no:
-            it.model_part_no || matchingEnqItem?.model_part_no || matchingProd?.model_part_no || matchingProd?.part_no,
-          country_of_origin:
-            it.country_of_origin || matchingEnqItem?.country_of_origin || matchingProd?.country_of_origin,
-          availability:
-            (it.availability && it.availability !== 'Ex-Stock / Standard' ? it.availability : '') ||
-            (it.lead_time_note && it.lead_time_note !== 'Ex-Stock / Standard' ? it.lead_time_note : '') ||
-            (matchingEnqItem?.lead_time_note && matchingEnqItem.lead_time_note !== 'Ex-Stock / Standard' ? matchingEnqItem.lead_time_note : '') ||
-            ((matchingEnqItem as any)?.availability && (matchingEnqItem as any).availability !== 'Ex-Stock / Standard' ? (matchingEnqItem as any).availability : '') ||
-            matchingProd?.default_availability ||
-            rehydrated.delivery_period ||
-            currentEnquiry.delivery_period ||
-            it.availability ||
-            it.lead_time_note ||
-            'Ex-Stock / Standard'
-        };
-      });
-      const hydratedQuote: Quotation = {
-        ...rehydrated,
-        line_items: enrichedItems
-      };
+    if (isPrintingRef.current) return;
+    isPrintingRef.current = true;
+    setIsPrinting(true);
 
-      const originalTitle = document.title;
+    const originalTitle = document.title;
+    let cleanedUp = false;
+    let fallbackTimer: number | null = null;
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      window.removeEventListener('afterprint', cleanup);
+      if (printCleanupRef.current === cleanup) {
+        printCleanupRef.current = null;
+      }
+      document.title = originalTitle;
+      setPrintingQuotation(null);
+      isPrintingRef.current = false;
+      setIsPrinting(false);
+    };
+    printCleanupRef.current = cleanup;
+
+    try {
+      let hydratedQuote: Quotation = q;
+      try {
+        const rehydrated = await rehydrateDocumentBlobsFromLocal(q);
+        const catalogHydratedItems = rehydrateLineItemsFromCatalog(
+          rehydrated.line_items || [],
+          products || []
+        );
+        const enrichedItems = catalogHydratedItems.map((it, idx) => {
+          const matchingEnqItem =
+            (currentEnquiry.line_items || []).find(
+              (li) =>
+                (li.id && it.id && li.id === it.id) ||
+                (li.product_id && it.product_id && li.product_id === it.product_id) ||
+                (li.sku && it.sku && li.sku.trim().toLowerCase() === it.sku.trim().toLowerCase())
+            ) || (currentEnquiry.line_items || [])[idx];
+          const matchingProd = (products || []).find(
+            (p) =>
+              (it.product_id && p.id === it.product_id) ||
+              (matchingEnqItem?.product_id && p.id === matchingEnqItem.product_id) ||
+              (it.sku && p.sku && p.sku.trim().toLowerCase() === it.sku.trim().toLowerCase())
+          );
+          return {
+            ...it,
+            image_url: it.image_url || matchingEnqItem?.image_url || matchingProd?.image_url,
+            secondary_image_url:
+              it.secondary_image_url ||
+              matchingEnqItem?.secondary_image_url ||
+              matchingProd?.secondary_image_url,
+            brand_make:
+              it.brand_make ||
+              matchingEnqItem?.brand_make ||
+              matchingProd?.brand_make ||
+              matchingProd?.brand,
+            model_part_no:
+              it.model_part_no ||
+              matchingEnqItem?.model_part_no ||
+              matchingProd?.model_part_no ||
+              matchingProd?.part_no,
+            country_of_origin:
+              it.country_of_origin ||
+              matchingEnqItem?.country_of_origin ||
+              matchingProd?.country_of_origin,
+            availability:
+              (it.availability && it.availability !== 'Ex-Stock / Standard'
+                ? it.availability
+                : '') ||
+              (it.lead_time_note && it.lead_time_note !== 'Ex-Stock / Standard'
+                ? it.lead_time_note
+                : '') ||
+              (matchingEnqItem?.lead_time_note &&
+              matchingEnqItem.lead_time_note !== 'Ex-Stock / Standard'
+                ? matchingEnqItem.lead_time_note
+                : '') ||
+              ((matchingEnqItem as any)?.availability &&
+              (matchingEnqItem as any).availability !== 'Ex-Stock / Standard'
+                ? (matchingEnqItem as any).availability
+                : '') ||
+              matchingProd?.default_availability ||
+              rehydrated.delivery_period ||
+              currentEnquiry.delivery_period ||
+              it.availability ||
+              it.lead_time_note ||
+              'Ex-Stock / Standard'
+          };
+        });
+        hydratedQuote = {
+          ...rehydrated,
+          line_items: enrichedItems
+        };
+      } catch (hydrationErr) {
+        console.warn('[EnquiryDetail] Quick print hydration fallback:', hydrationErr);
+        hydratedQuote = q;
+      }
+
+      if (cleanedUp) return;
+
       const resolvedPdfName = resolvePdfFilename(
         hydratedQuote.pdf_filename_pattern || documentProfile?.pdf_filename_pattern,
         {
@@ -3729,15 +3797,22 @@ export default function EnquiryDetail({
         document.title = resolvedPdfName;
       }
 
-      setViewingQuotation(hydratedQuote);
+      // Mount dedicated print portal without mutating or closing viewingQuotation
+      setPrintingQuotation(hydratedQuote);
 
-      const cleanup = () => {
-        document.title = originalTitle;
-        setViewingQuotation(null);
-      };
-      window.addEventListener('afterprint', cleanup, { once: true });
+      // Wait two animation frames and briefly poll in case lazy QuotationDocument is still resolving
+      await new Promise<void>((resolve) =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+      );
+      const portalWaitStart = Date.now();
+      while (Date.now() - portalWaitStart < 1500) {
+        const portalEl = document.getElementById('quotation-print-portal');
+        if (portalEl && portalEl.querySelector('.quotation-page-sheet')) break;
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+      }
 
-      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+      if (cleanedUp) return;
+
       const portalEl = document.getElementById('quotation-print-portal');
       if (portalEl) {
         const imgs = Array.from(portalEl.querySelectorAll('img')).filter((img) => {
@@ -3745,34 +3820,47 @@ export default function EnquiryDetail({
           return Boolean(src.trim());
         });
         if (imgs.length > 0) {
-          await Promise.race([
-            Promise.all(
-              imgs.map(
-                (img) =>
-                  new Promise<void>((res) => {
-                    if (img.complete && img.naturalWidth > 0) {
-                      res();
-                      return;
-                    }
-                    const done = () => {
-                      img.removeEventListener('load', done);
-                      img.removeEventListener('error', done);
-                      res();
-                    };
-                    img.addEventListener('load', done, { once: true });
-                    img.addEventListener('error', done, { once: true });
-                  })
-              )
-            ),
-            new Promise<void>((res) => setTimeout(res, 1500))
-          ]);
+          const PER_IMAGE_TIMEOUT_MS = 2500;
+          await Promise.all(
+            imgs.map((img) => {
+              if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+              return new Promise<void>((resolve) => {
+                let settled = false;
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  window.clearTimeout(timerId);
+                  resolve();
+                };
+                const timerId = window.setTimeout(finish, PER_IMAGE_TIMEOUT_MS);
+                if (typeof img.decode === 'function') {
+                  img.decode().then(finish, finish);
+                } else {
+                  const onDone = () => {
+                    img.removeEventListener('load', onDone);
+                    img.removeEventListener('error', onDone);
+                    finish();
+                  };
+                  img.addEventListener('load', onDone, { once: true });
+                  img.addEventListener('error', onDone, { once: true });
+                }
+              });
+            })
+          );
         }
       }
+
+      if (cleanedUp) return;
+
+      window.addEventListener('afterprint', cleanup, { once: true });
       window.print();
+      // Fallback cleanup in case the environment never fires `afterprint`
+      if (!cleanedUp) {
+        fallbackTimer = window.setTimeout(cleanup, 5000);
+      }
     } catch (err) {
-      console.warn('[EnquiryDetail] Quick print hydration fallback:', err);
-      setViewingQuotation(q);
-      setTimeout(() => window.print(), 200);
+      console.warn('[EnquiryDetail] Quick print failed:', err);
+      cleanup();
     }
   };
 
@@ -5572,14 +5660,17 @@ export default function EnquiryDetail({
 
                           <button
                             type="button"
+                            disabled={isPrinting}
                             onClick={() => {
                               void handleOutsideQuickPrint(q);
                             }}
-                            className="px-1.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition cursor-pointer flex items-center gap-1"
+                            className={`px-1.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition flex items-center gap-1 ${
+                              isPrinting ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                            }`}
                             title="Print or Save as PDF"
                           >
                             <Printer className="w-3 h-3 text-slate-500 shrink-0" />
-                            <span>Print</span>
+                            <span>{isPrinting ? 'Printing…' : 'Print'}</span>
                           </button>
 
                           {!isBaselineVirtual && isQuoteDoc && !isSuperseded && !isDeclined && (
@@ -10640,17 +10731,18 @@ export default function EnquiryDetail({
                 )}
                 <button
                   type="button"
+                  disabled={isPrinting}
                   onClick={() => {
                     if (viewingQuotation) {
                       void handleOutsideQuickPrint(viewingQuotation);
-                    } else {
-                      window.print();
                     }
                   }}
-                  className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
+                  className={`px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg shadow-2xs transition flex items-center gap-1.5 ${
+                    isPrinting ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
                 >
                   <Printer className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Print / Export</span>
+                  <span>{isPrinting ? 'Preparing…' : 'Print / Export'}</span>
                 </button>
                 <button
                   type="button"
@@ -10695,6 +10787,7 @@ export default function EnquiryDetail({
                     salespersons={salespersons}
                     signatoryName={viewingQuotation.primary_signatory_name}
                     signatoryTitle={viewingQuotation.primary_signatory_title}
+                    disablePrintableId={true}
                   />
                 </Suspense>
               </div>
@@ -10704,23 +10797,23 @@ export default function EnquiryDetail({
         document.body
       )}
 
-      {/* Dedicated Root-Level Print Portal for Saved Quotations */}
-      {viewingQuotation && typeof document !== 'undefined' && createPortal(
+      {/* Dedicated Root-Level Print Portal mounted on-demand only while quick-print is active */}
+      {printingQuotation && typeof document !== 'undefined' && createPortal(
         <div id="quotation-print-portal" className="hidden print:block">
           <Suspense fallback={null}>
             <QuotationDocument
-              quotation={viewingQuotation}
+              quotation={printingQuotation}
               profile={documentProfile}
-              isCompactView={(viewingQuotation as any).presentation_preset?.density === 'compact' || viewingQuotation.table_density === 'compact'}
-              visibleColumns={(viewingQuotation as any).presentation_preset?.columns || viewingQuotation.visible_columns}
-              layoutBlocks={viewingQuotation.layout_blocks}
+              isCompactView={(printingQuotation as any).presentation_preset?.density === 'compact' || printingQuotation.table_density === 'compact'}
+              visibleColumns={(printingQuotation as any).presentation_preset?.columns || printingQuotation.visible_columns}
+              layoutBlocks={printingQuotation.layout_blocks}
               bankAccount={
-                viewingQuotation.selectedBank ||
-                viewingQuotation.selected_bank ||
-                viewingQuotation.applied_bank_account ||
+                printingQuotation.selectedBank ||
+                printingQuotation.selected_bank ||
+                printingQuotation.applied_bank_account ||
                 documentProfile?.bank_accounts?.find(
                   (b) =>
-                    b.id === (viewingQuotation.remittanceBankId || viewingQuotation.remittance_bank_id) ||
+                    b.id === (printingQuotation.remittanceBankId || printingQuotation.remittance_bank_id) ||
                     b.is_default
                 ) ||
                 documentProfile?.bank_accounts?.[0]
@@ -10728,16 +10821,16 @@ export default function EnquiryDetail({
               salespersons={salespersons}
               salesRepName={currentEnquiry.assigned_salesperson || resolveSalespersonName(currentEnquiry)}
               user={user}
-              signatoryName={viewingQuotation.primary_signatory_name}
-              signatoryTitle={viewingQuotation.primary_signatory_title}
+              signatoryName={printingQuotation.primary_signatory_name}
+              signatoryTitle={printingQuotation.primary_signatory_title}
               showStampAndSignatures={true}
               showBankDetails={true}
               {...({
                 enquiry: currentEnquiry,
-                templatePreset: (viewingQuotation as any).presentation_preset?.theme || 'classic',
+                templatePreset: (printingQuotation as any).presentation_preset?.theme || 'classic',
                 isPrintMode: true,
-                primarySignatoryName: viewingQuotation.primary_signatory_name,
-                primarySignatoryTitle: viewingQuotation.primary_signatory_title
+                primarySignatoryName: printingQuotation.primary_signatory_name,
+                primarySignatoryTitle: printingQuotation.primary_signatory_title
               } as any)}
             />
           </Suspense>
@@ -10745,8 +10838,8 @@ export default function EnquiryDetail({
         document.body
       )}
 
-      {/* Scoped Print Portal Styles for Saved Quotation View Modal */}
-      {viewingQuotation && (
+      {/* Scoped Print Portal Styles mounted strictly while quick-print portal is active */}
+      {printingQuotation && (
         <style>{`
           @media print {
             @page {

@@ -328,3 +328,36 @@ export function resolveSectionHeaderForItem(
     key: FALLBACK_UNTAGGED_SECTION_KEY
   };
 }
+
+/**
+ * Estimates the vertical height (in mm) of a rendered multi-part `PART N: <label>`
+ * section divider row inside the A4 quotation table so auto-pagination accounts for
+ * section headers and prevents orphaned headers or bottom-row clipping.
+ */
+export function estimateSectionHeaderHeightMm(
+  sectionHeader: { partNumber: number; label: string } | null | undefined,
+  fontScaleMultiplier: number = 1.0
+): number {
+  if (!sectionHeader) return 0;
+  const safeScale =
+    Number.isFinite(fontScaleMultiplier) && fontScaleMultiplier > 0
+      ? fontScaleMultiplier
+      : 1.0;
+  const displayText =
+    sectionHeader.partNumber > 0
+      ? `PART ${sectionHeader.partNumber}: ${sectionHeader.label || ''}`
+      : String(sectionHeader.label || '');
+  const trimmed = displayText.trim();
+  const charsPerLine = Math.max(36, Math.floor(72 / safeScale));
+  const lines = trimmed
+    ? trimmed
+        .split(/\r?\n/)
+        .reduce(
+          (sum, seg) => sum + Math.max(1, Math.ceil(seg.trim().length / charsPerLine)),
+          0
+        )
+    : 1;
+  // Base vertical cell padding (py-1.5) + top/bottom borders (~4.3mm) + uppercase line height
+  return Number((4.3 + lines * 4.2 * safeScale).toFixed(2));
+}
+
