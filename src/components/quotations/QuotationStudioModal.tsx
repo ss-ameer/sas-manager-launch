@@ -112,7 +112,7 @@ import {
   filterLineItemsForOptionDisplayMode,
   DEFAULT_ALTERNATE_TOTAL_WITH_OPTIONALS_LABEL
 } from '../../utils/optionalTotals';
-import { safeGetDocs, safeAddDoc, safeUpdateDoc } from '../../firebase';
+import { safeGetDocs, safeAddDoc, safeUpdateDoc, isTerminalCloudWriteError } from '../../firebase';
 import { where } from 'firebase/firestore';
 import {
   QuotationDocument,
@@ -9538,6 +9538,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   const handleSaveQuotation = async (statusOverride?: Quotation['status']) => {
     if (isSaving) return;
     setIsSaving(true);
+    const previousStatus = quotationStatus;
     try {
       const effectiveStatus = statusOverride || quotationStatus || 'Draft';
       setQuotationStatus(effectiveStatus);
@@ -9738,9 +9739,17 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         onQuotationCreated(saved);
       }
       onClose();
-    } catch (err) {
+    } catch (err: any) {
+      setQuotationStatus(previousStatus);
       console.error('[QuotationStudioModal] Error saving quotation:', err);
-      triggerToast?.('Failed to save quotation. Please try again.', 'error');
+      const errMsg = isTerminalCloudWriteError(err)
+        ? err.code === 'document-size-exceeded'
+          ? 'Could not save to cloud: document exceeds the 1MB limit. Try removing or compressing large embedded images/attachments.'
+          : err.code === 'permission-denied' || err.code === 'unauthenticated'
+          ? 'Could not save to cloud: permission denied or session expired. Please refresh your login and try again.'
+          : `Could not save to cloud (${err.code}): ${err.message}`
+        : 'Failed to save quotation. Please try again.';
+      triggerToast?.(errMsg, 'error');
     } finally {
       setIsSaving(false);
     }

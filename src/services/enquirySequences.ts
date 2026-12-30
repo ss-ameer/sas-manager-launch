@@ -1,11 +1,50 @@
-import { safeGetDoc, safeSetDoc, db, handleFirestoreError, OperationType } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { safeGetDoc, safeSetDoc, db, auth, isQuotaCircuitBroken, handleFirestoreError, OperationType } from '../firebase';
+import { doc, setDoc, runTransaction } from 'firebase/firestore';
 import { WorkspaceSequenceCounters, SequenceFormatTokens, ClaimedSequenceResult, Enquiry, SequenceResetCadence, resolveCountryCode, sanitizeCompanyCode } from '../types';
 import { getFromLocalStore } from './db';
 
 const COUNTERS_CACHE_TTL_MS = 30 * 60 * 1000;
+const SEQUENCE_TX_TIMEOUT_MS = 8_000;
 const countersCache = new Map<string, { data: WorkspaceSequenceCounters; fetchedAt: number }>();
 const inFlightCounterPromises = new Map<string, Promise<WorkspaceSequenceCounters>>();
+
+export interface SequenceTxHandle {
+  get: (docRef: any) => Promise<{ exists: () => boolean; data: () => any }>;
+  set: (docRef: any, data: any, options?: { merge?: boolean }) => void;
+}
+
+export type SequenceTransactionRunner = <T>(
+  updateFn: (tx: SequenceTxHandle) => Promise<T>
+) => Promise<T>;
+
+let customSequenceTxRunner: SequenceTransactionRunner | null = null;
+let forceOnlineAuthForTests: boolean | null = null;
+
+/**
+ * Test seam for verifying atomic sequence transactions and fallback paths deterministically.
+ */
+export function setSequenceTransactionRunnerForTests(
+  runner: SequenceTransactionRunner | null,
+  options?: { forceOnlineAuth?: boolean | null }
+): void {
+  customSequenceTxRunner = runner;
+  forceOnlineAuthForTests =
+    options && 'forceOnlineAuth' in options ? (options.forceOnlineAuth ?? null) : null;
+}
+
+export function clearSequenceCountersCacheForTests(workspaceId?: string): void {
+  if (workspaceId) {
+    countersCache.delete(workspaceId);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(`sas_seq_counters_${workspaceId}`);
+        window.localStorage.removeItem(`sas_seq_counters_fetched_at_${workspaceId}`);
+      }
+    } catch (_) {}
+    return;
+  }
+  countersCache.clear();
+}
 
 function cloneCounters(c: WorkspaceSequenceCounters): WorkspaceSequenceCounters {
   return {
@@ -643,94 +682,178 @@ export async function claimNextEnquirySequence(
     console.warn('[claimNextEnquirySequence] Could not calculate active ceilings:', err);
   }
 
-  // Cache-first atomic merge without BatchGetDocuments transaction
-  const counters = await getWorkspaceSequenceCounters(workspaceId);
+  const buildDefaultCounters = (): WorkspaceSequenceCounters => ({
+    prefix: '',
+    pattern: '{PREFIX}/{MM}/{YYYY}/{SEQ}',
+    resetCadence: 'monthly',
+    lastSnNumber: 0,
+    sequences: {},
+    updatedAt: now.toISOString(),
+    updatedBy: userId
+  });
 
-  const currentPeriodKey = getSequencePeriodKey(counters.resetCadence, now);
-  if (candidateEnquiries && candidateEnquiries.length > 0) {
-    const scopedCeilings = getWorkspaceActiveCeilings(
-      candidateEnquiries,
-      workspaceId,
-      counters.pattern,
-      currentPeriodKey,
-      counters.resetCadence
-    );
-    maxSn = scopedCeilings.maxSn;
-    maxSeq = scopedCeilings.maxSeq;
-  }
+  const normalizeServerCounters = (raw: any): WorkspaceSequenceCounters => ({
+    prefix: raw?.prefix !== undefined ? raw.prefix : '',
+    pattern: raw?.pattern || '{PREFIX}/{MM}/{YYYY}/{SEQ}',
+    resetCadence: raw?.resetCadence || 'monthly',
+    lastSnNumber: typeof raw?.lastSnNumber === 'number' && Number.isFinite(raw.lastSnNumber) ? raw.lastSnNumber : 0,
+    sequences: raw?.sequences && typeof raw.sequences === 'object' ? { ...raw.sequences } : {},
+    updatedAt: raw?.updatedAt || now.toISOString(),
+    updatedBy: raw?.updatedBy || 'system'
+  });
 
-  const periodKey = currentPeriodKey;
-  const baseSeq = counters.sequences?.[periodKey] || 0;
+  const computeNextFromCounters = (counters: WorkspaceSequenceCounters) => {
+    let scopedMaxSn = maxSn;
+    let scopedMaxSeq = maxSeq;
+    const periodKey = getSequencePeriodKey(counters.resetCadence, now);
+    if (candidateEnquiries && candidateEnquiries.length > 0) {
+      const scopedCeilings = getWorkspaceActiveCeilings(
+        candidateEnquiries,
+        workspaceId,
+        counters.pattern,
+        periodKey,
+        counters.resetCadence
+      );
+      scopedMaxSn = scopedCeilings.maxSn;
+      scopedMaxSeq = scopedCeilings.maxSeq;
+    }
 
-  // Respect the higher of configured counter baselines and active records ceiling
-  const currentMaxSn = Math.max(counters.lastSnNumber || 0, maxSn);
-  const currentMaxSeq = Math.max(baseSeq, maxSeq);
+    const baseSeq = counters.sequences?.[periodKey] || 0;
 
-  let nextSn: number;
-  if (options?.targetSn && options.targetSn > 0) {
-    if (!isTargetSnTaken) {
-      nextSn = options.targetSn;
+    // Respect the higher of configured/live counter baselines and active records ceiling
+    const currentMaxSn = Math.max(counters.lastSnNumber || 0, scopedMaxSn);
+    const currentMaxSeq = Math.max(baseSeq, scopedMaxSeq);
+
+    let nextSn: number;
+    if (options?.targetSn && options.targetSn > 0) {
+      if (!isTargetSnTaken) {
+        nextSn = options.targetSn;
+      } else {
+        nextSn = currentMaxSn + 1;
+      }
     } else {
       nextSn = currentMaxSn + 1;
     }
-  } else {
-    nextSn = currentMaxSn + 1;
-  }
 
-  let nextSeq: number;
-  if (options?.targetSeq && options.targetSeq > 0) {
-    nextSeq = options.targetSeq;
-  } else {
-    nextSeq = currentMaxSeq + 1;
-  }
-
-  let quoteRef: string;
-  if (options?.customQuoteRef && typeof options.customQuoteRef === 'string' && options.customQuoteRef.trim()) {
-    quoteRef = options.customQuoteRef.trim();
-    const parsed = parseSequenceFromQuoteRef(quoteRef, counters.pattern);
-    if (parsed && parsed >= nextSeq) {
-      nextSeq = parsed;
+    let nextSeq: number;
+    if (options?.targetSeq && options.targetSeq > 0) {
+      nextSeq = options.targetSeq;
+    } else {
+      nextSeq = currentMaxSeq + 1;
     }
-  } else {
-    quoteRef = formatPattern(counters.pattern, {
-      seq: nextSeq,
+
+    let quoteRef: string;
+    if (options?.customQuoteRef && typeof options.customQuoteRef === 'string' && options.customQuoteRef.trim()) {
+      quoteRef = options.customQuoteRef.trim();
+      const parsed = parseSequenceFromQuoteRef(quoteRef, counters.pattern);
+      if (parsed && parsed >= nextSeq) {
+        nextSeq = parsed;
+      }
+    } else {
+      quoteRef = formatPattern(counters.pattern, {
+        seq: nextSeq,
+        prefix: counters.prefix,
+        date: now,
+        rep: repInitials,
+        country: options?.country,
+        countryCode: options?.countryCode,
+        companyCode: options?.companyCode
+      });
+    }
+
+    const updatedSequences = {
+      ...(counters.sequences || {}),
+      [periodKey]: nextSeq
+    };
+
+    const committedLastSn = Math.max(currentMaxSn, nextSn);
+    const updatedCounters: WorkspaceSequenceCounters = {
       prefix: counters.prefix,
-      date: now,
-      rep: repInitials,
-      country: options?.country,
-      countryCode: options?.countryCode,
-      companyCode: options?.companyCode
-    });
+      pattern: counters.pattern,
+      resetCadence: counters.resetCadence,
+      lastSnNumber: committedLastSn,
+      sequences: updatedSequences,
+      updatedAt: now.toISOString(),
+      updatedBy: userId
+    };
+
+    return { nextSn, nextSeq, quoteRef, updatedCounters };
+  };
+
+  // Online atomic transaction path: prevents concurrent users from claiming duplicate S/Ns or Quote Refs
+  // from a stale 30-minute local cache. All reads strictly execute before writes.
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  const canAttemptTransaction =
+    (forceOnlineAuthForTests !== null
+      ? forceOnlineAuthForTests
+      : isOnline && Boolean(auth?.currentUser)) &&
+    !isQuotaCircuitBroken() &&
+    (Boolean(customSequenceTxRunner) || Boolean(db));
+
+  if (canAttemptTransaction) {
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const txRunner: SequenceTransactionRunner =
+        customSequenceTxRunner ||
+        ((updateFn) => runTransaction(db, (tx) => updateFn(tx as unknown as SequenceTxHandle)));
+
+      const txPromise = txRunner(async (tx) => {
+        // 1. Read live server counter doc first (strictly before any writes)
+        const snap = await tx.get(docRef);
+        const liveCounters: WorkspaceSequenceCounters =
+          snap && snap.exists()
+            ? normalizeServerCounters(snap.data())
+            : getCachedCounters(workspaceId, true) || buildDefaultCounters();
+
+        const computed = computeNextFromCounters(liveCounters);
+
+        // 2. Commit updated counter atomically inside the transaction
+        tx.set(docRef, computed.updatedCounters, { merge: true });
+        return computed;
+      });
+
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error(`Sequence transaction timed out after ${SEQUENCE_TX_TIMEOUT_MS}ms`));
+        }, SEQUENCE_TX_TIMEOUT_MS);
+      });
+
+      const txComputed = await Promise.race([txPromise, timeoutPromise]);
+      setCachedCounters(workspaceId, txComputed.updatedCounters);
+
+      return {
+        sn: txComputed.nextSn,
+        quoteRef: txComputed.quoteRef,
+        sequence: txComputed.nextSeq
+      };
+    } catch (txErr) {
+      console.warn(
+        '[claimNextEnquirySequence] Atomic transaction unavailable, falling back to cached sequence claim:',
+        txErr
+      );
+    } finally {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+    }
   }
 
-  const updatedSequences = {
-    ...(counters.sequences || {}),
-    [periodKey]: nextSeq
-  };
+  // Offline / quota-breaker / unavailable fallback: cache-first merge via safeSetDoc
+  const counters = await getWorkspaceSequenceCounters(workspaceId);
+  const fallbackComputed = computeNextFromCounters(counters);
 
-  const committedLastSn = Math.max(currentMaxSn, nextSn);
-  const updatedCounters: WorkspaceSequenceCounters = {
-    prefix: counters.prefix,
-    pattern: counters.pattern,
-    resetCadence: counters.resetCadence,
-    lastSnNumber: committedLastSn,
-    sequences: updatedSequences,
-    updatedAt: now.toISOString(),
-    updatedBy: userId
-  };
-
-  setCachedCounters(workspaceId, updatedCounters);
+  setCachedCounters(workspaceId, fallbackComputed.updatedCounters);
 
   try {
-    await safeSetDoc(`workspaces/${workspaceId}/system`, 'counters', updatedCounters, { merge: true });
+    await safeSetDoc(`workspaces/${workspaceId}/system`, 'counters', fallbackComputed.updatedCounters, { merge: true });
   } catch (err) {
     console.warn('[claimNextEnquirySequence] Non-blocking counter sync warning (Quota/Offline):', err);
   }
 
   return {
-    sn: nextSn,
-    quoteRef,
-    sequence: nextSeq
+    sn: fallbackComputed.nextSn,
+    quoteRef: fallbackComputed.quoteRef,
+    sequence: fallbackComputed.nextSeq
   };
 }
 

@@ -711,9 +711,12 @@ export class ProcurementRepository {
             !vendorNameLower ||
             entry.vendorNameLower === vendorNameLower;
           if (matchesVendor) {
-            // Normalize if PV is in base currency (AED) and Bill is in foreign currency
+            // Normalize whenever PV and Bill currencies differ (including base-currency AED bill paid via foreign-currency PV)
             const normalizedAmt =
-              entry.currency !== billCurr && billExRate > 0 && Math.abs(billExRate - 1) > 0.0001
+              entry.currency !== billCurr &&
+              billExRate > 0 &&
+              entry.exRate > 0 &&
+              (Math.abs(billExRate - 1) > 0.0001 || Math.abs(entry.exRate - 1) > 0.0001)
                 ? QuotationRepository.roundCurrency((entry.amount * entry.exRate) / billExRate)
                 : entry.amount;
             computedPaid += normalizedAmt;

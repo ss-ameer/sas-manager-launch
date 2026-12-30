@@ -173,6 +173,36 @@ export function isNotFoundFirestoreError(error: unknown): boolean {
   );
 }
 
+export interface TerminalCloudWriteError extends Error {
+  isTerminalCloudError: true;
+  code: string;
+  operationType: OperationType;
+  path: string | null;
+}
+
+export function isTerminalCloudWriteError(error: unknown): error is TerminalCloudWriteError {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      (error as any).isTerminalCloudError === true
+  );
+}
+
+function createTerminalCloudWriteError(
+  message: string,
+  code: string,
+  operationType: OperationType,
+  path: string | null
+): TerminalCloudWriteError {
+  const err = new Error(message) as TerminalCloudWriteError;
+  err.name = 'TerminalCloudWriteError';
+  err.isTerminalCloudError = true;
+  err.code = code;
+  err.operationType = operationType;
+  err.path = path;
+  return err;
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errMsg = error instanceof Error ? error.message : String(error);
   const isQuotaError = errMsg.includes('Quota limit exceeded') || errMsg.includes('quota') || errMsg.includes('resource-exhausted') || (error as any)?.code === 'resource-exhausted';
@@ -208,7 +238,12 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
   if (isPermissionError) {
     console.error('Firestore Error: ', JSON.stringify(errInfo));
-    throw new Error(JSON.stringify(errInfo));
+    throw createTerminalCloudWriteError(
+      JSON.stringify(errInfo),
+      'permission-denied',
+      operationType,
+      path
+    );
   } else if (!isQuotaError && !isUnavailable) {
     console.warn('Firestore Operation Warning: ', JSON.stringify(errInfo));
   }
@@ -472,14 +507,26 @@ export async function safeSetDoc(collectionPath: string, docId: string, data: an
           : setDoc(docRef, sanitized, options));
       } catch (retryErr) {
         console.error(`[Firestore] Sanitized retry on safeSetDoc failed for '${path}':`, retryErr);
-        return null;
+        throw createTerminalCloudWriteError(
+          `Cloud save rejected: document '${path}' exceeds the 1MB Firestore size limit even after media sanitization.`,
+          'document-size-exceeded',
+          OperationType.WRITE,
+          path
+        );
       }
     }
 
     handleFirestoreError(error, OperationType.WRITE, path);
-    if (!isNonRetryableFirestoreError(error)) {
-      await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
+    if (isNonRetryableFirestoreError(error)) {
+      const code = String((error as any)?.code || 'non-retryable').toLowerCase();
+      throw createTerminalCloudWriteError(
+        `Cloud save rejected (${code}) for '${path}': ${errMsg}`,
+        code,
+        OperationType.WRITE,
+        path
+      );
     }
+    await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
     return null;
   }
 }
@@ -520,22 +567,41 @@ export async function safeUpdateDoc(collectionPath: string, docId: string, data:
         return await setDoc(docRef, sanitized, { merge: true });
       } catch (retryErr) {
         console.error(`[Firestore] Sanitized retry on safeUpdateDoc failed for '${path}':`, retryErr);
-        return null;
+        throw createTerminalCloudWriteError(
+          `Cloud update rejected: document '${path}' exceeds the 1MB Firestore size limit even after media sanitization.`,
+          'document-size-exceeded',
+          OperationType.UPDATE,
+          path
+        );
       }
     }
 
     handleFirestoreError(error, OperationType.UPDATE, path);
     if (isNonRetryableFirestoreError(error)) {
-      return null;
+      const code = String((error as any)?.code || 'non-retryable').toLowerCase();
+      throw createTerminalCloudWriteError(
+        `Cloud update rejected (${code}) for '${path}': ${errMsg}`,
+        code,
+        OperationType.UPDATE,
+        path
+      );
     }
     if (isNotFoundFirestoreError(error)) {
       try {
         const docRef = doc(db, collectionPath, docId);
         return await setDoc(docRef, cleanedData, { merge: true });
       } catch (fallbackErr) {
-        if (!isNonRetryableFirestoreError(fallbackErr)) {
-          await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
+        if (isNonRetryableFirestoreError(fallbackErr)) {
+          const fallbackCode = String((fallbackErr as any)?.code || 'non-retryable').toLowerCase();
+          const fallbackMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+          throw createTerminalCloudWriteError(
+            `Cloud update fallback rejected (${fallbackCode}) for '${path}': ${fallbackMsg}`,
+            fallbackCode,
+            OperationType.UPDATE,
+            path
+          );
         }
+        await syncEngine.enqueue(collectionPath, 'set', docId, cleanedData);
         return null;
       }
     }

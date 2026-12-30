@@ -277,18 +277,64 @@ const BACKUP_COLLECTION_ALT_KEYS: Partial<Record<string, string>> = {
   dropdown_units: 'units'
 };
 
+export interface WorkspaceImportFailure {
+  collection: string;
+  id: string;
+  error: string;
+}
+
+export interface WorkspaceImportResult {
+  success: boolean;
+  importedCounts: Record<string, number>;
+  failedCounts: Record<string, number>;
+  failedRecords: WorkspaceImportFailure[];
+  totalFailed: number;
+}
+
+export interface ImportWorkspaceDeps {
+  getDocs?: typeof safeGetDocs;
+  deleteDoc?: typeof safeDeleteDoc;
+  setDoc?: typeof safeSetDoc;
+  addDoc?: typeof safeAddDoc;
+}
+
 /**
- * Import workspace data from a JSON object and write all verified collections to Firestore under targetWsId
+ * Import workspace data from a JSON object and write all verified collections to Firestore under targetWsId.
+ * Strictly validates payload structure and non-empty record count BEFORE any destructive replace-mode wipe.
  */
 export async function importWorkspaceData(
   targetWsId: string,
   jsonPayload: any,
   mode: 'merge' | 'replace' = 'merge',
-  onProgress?: (msg: string) => void
-): Promise<{ success: boolean; importedCounts: Record<string, number> }> {
+  onProgress?: (msg: string) => void,
+  deps?: ImportWorkspaceDeps
+): Promise<WorkspaceImportResult> {
+  const getDocsFn = deps?.getDocs ?? safeGetDocs;
+  const deleteDocFn = deps?.deleteDoc ?? safeDeleteDoc;
+  const setDocFn = deps?.setDoc ?? safeSetDoc;
+  const addDocFn = deps?.addDoc ?? safeAddDoc;
+
+  // 1. Pre-validate payload structure & record counts BEFORE performing any destructive wipe
+  if (!jsonPayload || typeof jsonPayload !== 'object' || Array.isArray(jsonPayload)) {
+    throw new Error(
+      'Invalid workspace backup payload: expected a JSON object. No existing workspace records were modified.'
+    );
+  }
+
+  const dataMap = jsonPayload.data !== undefined ? jsonPayload.data : jsonPayload;
+  if (!dataMap || typeof dataMap !== 'object' || Array.isArray(dataMap)) {
+    throw new Error(
+      'Invalid workspace backup payload: "data" section must be a collection map object. No existing workspace records were modified.'
+    );
+  }
+
   const importedCounts: Record<string, number> = {};
+  const failedCounts: Record<string, number> = {};
+  const failedRecords: WorkspaceImportFailure[] = [];
+
   const collections = WORKSPACE_BACKUP_COLLECTIONS.map((colName) => {
     importedCounts[colName] = 0;
+    failedCounts[colName] = 0;
     return {
       key: colName,
       altKey: BACKUP_COLLECTION_ALT_KEYS[colName] || colName,
@@ -296,15 +342,59 @@ export async function importWorkspaceData(
     };
   });
 
-  // If replace mode is requested, wipe all existing workspace records first
+  const resolvedCollectionItems = new Map<string, Record<string, any>[]>();
+  let totalRecords = 0;
+
+  for (const col of collections) {
+    const hasPrimary = Object.prototype.hasOwnProperty.call(dataMap, col.key);
+    const hasAlt =
+      col.altKey !== col.key && Object.prototype.hasOwnProperty.call(dataMap, col.altKey);
+
+    let rawItems: unknown = [];
+    let matchedKey: string = col.key;
+
+    if (hasPrimary && dataMap[col.key] !== undefined && dataMap[col.key] !== null) {
+      rawItems = dataMap[col.key];
+      matchedKey = col.key;
+    } else if (hasAlt && dataMap[col.altKey] !== undefined && dataMap[col.altKey] !== null) {
+      rawItems = dataMap[col.altKey];
+      matchedKey = col.altKey;
+    }
+
+    if (!Array.isArray(rawItems)) {
+      throw new Error(
+        `Invalid workspace backup payload: collection "${matchedKey}" must be an array. No existing workspace records were modified.`
+      );
+    }
+
+    for (let idx = 0; idx < rawItems.length; idx += 1) {
+      const rec = rawItems[idx];
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+        throw new Error(
+          `Invalid workspace backup payload: collection "${matchedKey}" contains a malformed record at index ${idx}. No existing workspace records were modified.`
+        );
+      }
+    }
+
+    resolvedCollectionItems.set(col.key, rawItems as Record<string, any>[]);
+    totalRecords += rawItems.length;
+  }
+
+  if (totalRecords === 0) {
+    throw new Error(
+      'Cannot restore workspace backup: payload contains 0 restorable records across verified collections. No existing workspace records were modified.'
+    );
+  }
+
+  // 2. Only after validation succeeds, wipe existing workspace records if replace mode is requested
   if (mode === 'replace') {
     onProgress?.('Wiping existing workspace records...');
     for (const col of collections) {
       try {
         const docIdsToDelete = new Set<string>();
         const [snap1, snap2] = await Promise.all([
-          safeGetDocs(col.colName, where('workspace_id', '==', targetWsId)),
-          safeGetDocs(col.colName, where('workspaceId', '==', targetWsId))
+          getDocsFn(col.colName, where('workspace_id', '==', targetWsId)),
+          getDocsFn(col.colName, where('workspaceId', '==', targetWsId))
         ]);
 
         if (snap1 && !snap1.empty) {
@@ -319,7 +409,7 @@ export async function importWorkspaceData(
         }
 
         for (const id of docIdsToDelete) {
-          await safeDeleteDoc(col.colName, id);
+          await deleteDocFn(col.colName, id);
         }
       } catch (err) {
         console.warn(`[SyncEngine] Error wiping collection "${col.colName}" during replace:`, err);
@@ -327,37 +417,54 @@ export async function importWorkspaceData(
     }
   }
 
-  const dataMap = jsonPayload.data || jsonPayload;
-
-  // Calculate total records to restore
-  let totalRecords = 0;
-  for (const col of collections) {
-    const rawItems = dataMap[col.key] || dataMap[col.altKey] || [];
-    if (Array.isArray(rawItems)) {
-      totalRecords += rawItems.length;
-    }
-  }
-
   onProgress?.(`Restoring ${totalRecords} records...`);
 
+  // 3. Restore records with per-record failure tracking so partial failures are never silently reported as success
+  let totalFailed = 0;
+
   for (const col of collections) {
-    const rawItems = dataMap[col.key] || dataMap[col.altKey] || [];
-    if (Array.isArray(rawItems) && rawItems.length > 0) {
-      for (const rawItem of rawItems) {
-        const itemToSave = {
+    const rawItems = resolvedCollectionItems.get(col.key) || [];
+    if (rawItems.length > 0) {
+      for (let idx = 0; idx < rawItems.length; idx += 1) {
+        const rawItem = rawItems[idx];
+        const itemToSave: Record<string, any> = {
           ...rawItem,
           workspace_id: targetWsId,
           workspaceId: targetWsId
         };
-        if (itemToSave.id) {
-          await safeSetDoc(col.colName, itemToSave.id, itemToSave);
-        } else {
-          await safeAddDoc(col.colName, itemToSave);
+        const recordId =
+          typeof itemToSave.id === 'string' && itemToSave.id.trim()
+            ? itemToSave.id.trim()
+            : `index_${idx}`;
+        try {
+          if (typeof itemToSave.id === 'string' && itemToSave.id.trim()) {
+            await setDocFn(col.colName, itemToSave.id, itemToSave);
+          } else {
+            await addDocFn(col.colName, itemToSave);
+          }
+          importedCounts[col.key] = (importedCounts[col.key] || 0) + 1;
+        } catch (err: any) {
+          failedCounts[col.key] = (failedCounts[col.key] || 0) + 1;
+          totalFailed += 1;
+          failedRecords.push({
+            collection: col.colName,
+            id: recordId,
+            error: err instanceof Error ? err.message : String(err)
+          });
+          console.error(
+            `[SyncEngine] Failed restoring ${col.colName}/${recordId}:`,
+            err
+          );
         }
-        importedCounts[col.key] = (importedCounts[col.key] || 0) + 1;
       }
     }
   }
 
-  return { success: true, importedCounts };
+  return {
+    success: totalFailed === 0,
+    importedCounts,
+    failedCounts,
+    failedRecords,
+    totalFailed
+  };
 }

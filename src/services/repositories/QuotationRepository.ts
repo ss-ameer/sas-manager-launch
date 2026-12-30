@@ -14,7 +14,7 @@ import {
   QuotationPageHeaderOverride,
   CommercialDocumentType
 } from '../../types';
-import { safeGetDocs, safeGetDoc, safeSetDoc, safeAddDoc, safeUpdateDoc, safeDeleteDoc, db, auth, isQuotaCircuitBroken } from '../../firebase';
+import { safeGetDocs, safeGetDoc, safeSetDoc, safeAddDoc, safeUpdateDoc, safeDeleteDoc, db, auth, isQuotaCircuitBroken, isTerminalCloudWriteError } from '../../firebase';
 import { getFromLocalStore, saveToLocalStore } from '../db';
 import { where, orderBy, doc, collection, query, onSnapshot } from 'firebase/firestore';
 import {
@@ -50,6 +50,30 @@ export class QuotationRepository {
   private static QUOTATIONS_STORE = 'quotations';
   private static PRESETS_STORE = 'quotation_presets';
   private static PROFILES_STORE = 'workspace_document_profiles';
+  private static remoteWriteHooks: {
+    setDoc: typeof safeSetDoc;
+    updateDoc: typeof safeUpdateDoc;
+  } = {
+    setDoc: safeSetDoc,
+    updateDoc: safeUpdateDoc
+  };
+
+  /**
+   * Test hook for overriding remote Firestore write helpers in unit tests.
+   * Call with `null` to restore production `safeSetDoc` / `safeUpdateDoc`.
+   */
+  public static setRemoteWriteHooksForTests(
+    hooks: Partial<{ setDoc: typeof safeSetDoc; updateDoc: typeof safeUpdateDoc }> | null
+  ): void {
+    if (!hooks) {
+      this.remoteWriteHooks = { setDoc: safeSetDoc, updateDoc: safeUpdateDoc };
+      return;
+    }
+    this.remoteWriteHooks = {
+      setDoc: hooks.setDoc ?? safeSetDoc,
+      updateDoc: hooks.updateDoc ?? safeUpdateDoc
+    };
+  }
   private static workspaceListeners = new Map<string, Set<() => void>>();
   private static workspaceSubscribers = new Map<string, Set<(quotations: Quotation[]) => void>>();
   private static activeSnapshotUnsubs = new Map<string, () => void>();
@@ -1674,8 +1698,11 @@ export class QuotationRepository {
 
     // Remote persistence
     try {
-      await safeSetDoc('quotations', quotationId, newQuotation);
-    } catch (_) {
+      await this.remoteWriteHooks.setDoc('quotations', quotationId, newQuotation);
+    } catch (err) {
+      if (isTerminalCloudWriteError(err)) {
+        throw err;
+      }
       // In offline or non-browser environments, persist locally
     }
 
@@ -1736,7 +1763,16 @@ export class QuotationRepository {
       line_items: updates?.line_items || clonedBase.line_items
     });
 
-    // Mark parent quote as Superseded with superseded_by_id link
+    // Persist the new child revision FIRST so a failed child write never leaves the parent orphaned as Superseded
+    try {
+      await this.remoteWriteHooks.setDoc('quotations', childQuotation.id!, childQuotation);
+    } catch (err) {
+      if (isTerminalCloudWriteError(err)) {
+        throw err;
+      }
+    }
+
+    // Mark parent quote as Superseded with superseded_by_id link only after child revision is persisted
     const now = new Date().toISOString();
     const updatedParent: Quotation = {
       ...parent,
@@ -1746,16 +1782,16 @@ export class QuotationRepository {
     };
 
     try {
-      await safeUpdateDoc('quotations', parentQuoteId, {
+      await this.remoteWriteHooks.updateDoc('quotations', parentQuoteId, {
         status: 'Superseded',
         superseded_by_id: childQuotation.id,
         updatedAt: now
       });
-    } catch (_) {}
-
-    try {
-      await safeSetDoc('quotations', childQuotation.id!, childQuotation);
-    } catch (_) {}
+    } catch (err) {
+      if (isTerminalCloudWriteError(err)) {
+        throw err;
+      }
+    }
 
     // Update local cache
     try {
@@ -2109,8 +2145,12 @@ export class QuotationRepository {
     });
 
     try {
-      await safeUpdateDoc('quotations', id, sanitizedUpdates);
-    } catch (_) {}
+      await this.remoteWriteHooks.updateDoc('quotations', id, sanitizedUpdates);
+    } catch (err) {
+      if (isTerminalCloudWriteError(err)) {
+        throw err;
+      }
+    }
 
     try {
       const all = (await getFromLocalStore<Quotation>(this.QUOTATIONS_STORE)) || [];
@@ -2673,19 +2713,25 @@ export class QuotationRepository {
     } as any);
 
     try {
-      await safeSetDoc('quotations', toSave.id!, toSave, { merge: false });
+      await this.remoteWriteHooks.setDoc('quotations', toSave.id!, toSave, { merge: false });
       for (const twinId of duplicateTwinIdsToPurge) {
         try {
-          await safeSetDoc('quotations', twinId, {
+          await this.remoteWriteHooks.setDoc('quotations', twinId, {
             id: twinId,
             workspace_id: wsId,
             enquiry_id: quotation.enquiry_id,
             is_deleted: true,
             deleted_at: now
           } as any);
-        } catch (_) {}
+        } catch (twinErr) {
+          console.warn(`[QuotationRepository] Non-fatal twin cleanup warning for ${twinId}:`, twinErr);
+        }
       }
-    } catch (_) {}
+    } catch (err) {
+      if (isTerminalCloudWriteError(err)) {
+        throw err;
+      }
+    }
 
     try {
       const existing = existingLocalList.length > 0
