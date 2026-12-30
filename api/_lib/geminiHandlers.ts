@@ -301,9 +301,9 @@ export class GeminiDeadlineError extends Error {
 }
 
 export const DEFAULT_PER_ATTEMPT_TIMEOUT_MS = 22_000;
-export const DEFAULT_DEEP_MODEL_TIMEOUT_MS = 35_000;
-export const DEFAULT_OVERALL_DEADLINE_MS = 50_000;
-const FALLBACK_RESERVE_MS = 10_000;
+export const DEFAULT_DEEP_MODEL_TIMEOUT_MS = 28_000;
+export const DEFAULT_OVERALL_DEADLINE_MS = 52_000;
+export const FALLBACK_RESERVE_MS = 18_000;
 
 export function isDeepReasoningGeminiModel(modelName: string): boolean {
   const m = String(modelName || "").toLowerCase().trim();
@@ -319,9 +319,9 @@ export function isDeepReasoningGeminiModel(modelName: string): boolean {
 
 /**
  * Computes the effective per-attempt timeout for a model within the remaining overall deadline.
- * Deep-reasoning frontier models (e.g. `gemini-4-hydrogen`) routinely need 25–34s on dense PDFs,
- * so they receive up to `deepModelTimeoutMs` (default 35s) while reserving 10s for a fast fallback
- * model (`gemini-3.5-flash-lite`) whenever one remains in the cascade.
+ * Deep-reasoning frontier models (e.g. `gemini-4-hydrogen`) receive up to `deepModelTimeoutMs`
+ * (default 28s) while reserving 18s (`FALLBACK_RESERVE_MS`) for a fast fallback model
+ * (`gemini-3.5-flash-lite`) whenever one remains in the cascade under the 52s overall deadline.
  */
 export function resolveModelAttemptTimeoutMs(
   modelName: string,
@@ -353,9 +353,9 @@ export function resolveModelAttemptTimeoutMs(
 export interface RetryFallbackOptions {
   /** Maximum duration for a single fast-model invocation before failing over (default 22,000ms). */
   perAttemptTimeoutMs?: number;
-  /** Maximum duration for a deep-reasoning model invocation such as gemini-4-hydrogen (default 35,000ms). */
+  /** Maximum duration for a deep-reasoning model invocation such as gemini-4-hydrogen (default 28,000ms). */
   deepModelTimeoutMs?: number;
-  /** Maximum total wall-clock budget for the entire cascade (default 50,000ms, safely under Vercel's 60s gateway). */
+  /** Maximum total wall-clock budget for the entire cascade (default 52,000ms, safely under Vercel's 60s gateway). */
   overallDeadlineMs?: number;
   /** Request start timestamp (`Date.now()`) used to measure remaining overall deadline. */
   startedAt?: number;

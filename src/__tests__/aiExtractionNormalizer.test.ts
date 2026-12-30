@@ -913,6 +913,180 @@ test('PART N section extraction: strips bogus zero-price heading rows, propagate
   assert.strictEqual(normalized[3].is_optional, undefined);
 });
 
+// ---------------------------------------------------------------------------
+// 8. Batch A — Optional Prefix, Composite Deviation Safeguard & Per-Unit Cues
+// ---------------------------------------------------------------------------
+test('Batch A: detects leading "Optional ..." itemName as is_optional without breaking Option A/B competing isolation', () => {
+  const normalized = normalizeExtractedLineItems([
+    {
+      item_name: 'Optional Support Frame & Canopy Assembly',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 4200,
+      option_designation: 'Default / Included'
+    },
+    {
+      item_name: 'Optional Upgraded SS316 Pump Skid',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 18500,
+      option_designation: 'Option A'
+    },
+    {
+      item_name: 'Standard GRP Booster Skid',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 14200,
+      option_designation: 'Option B'
+    }
+  ]);
+
+  assert.strictEqual(normalized.length, 3);
+  // Leading "Optional ..." without colon/brackets sets is_optional: true and clears Default/Included option label
+  assert.strictEqual(normalized[0].is_optional, true);
+  assert.strictEqual(normalized[0].option_designation, '');
+  assert.strictEqual(normalized[0].option, '');
+
+  // Competing Option A / Option B isolation stays intact even when itemName starts with "Optional "
+  assert.strictEqual(normalized[1].option_designation, 'Option A');
+  assert.strictEqual(normalized[1].is_optional, undefined);
+  assert.strictEqual(normalized[2].option_designation, 'Option B');
+  assert.strictEqual(normalized[2].is_optional, undefined);
+});
+
+test('Batch A: preserves composite parent descriptions containing "vs." or "Offered Alternative" while still stripping redundant summaries', () => {
+  const normalized = normalizeExtractedLineItems([
+    {
+      item_name: 'Submersible Sewage Pump Skid',
+      description:
+        'Offered SS316 impeller vs. specified cast iron; complete with Check Valve and Guide Rail.',
+      quantity: 2,
+      unit: 'Set',
+      unit_price: 19500,
+      is_composite_set: true,
+      sub_components: [
+        { item_name: 'Check Valve', quantity: 2, unit: 'Nos', unit_price: 0 },
+        { item_name: 'Guide Rail', quantity: 2, unit: 'Nos', unit_price: 0 }
+      ]
+    },
+    {
+      item_name: 'Chemical Dosing Package',
+      description:
+        'Offered Alternative: PVDF dosing head in lieu of PP with Pulsation Dampener and Injection Quill.',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 8400,
+      is_composite_set: true,
+      sub_components: [
+        { item_name: 'Pulsation Dampener', quantity: 1, unit: 'Nos', unit_price: 0 },
+        { item_name: 'Injection Quill', quantity: 1, unit: 'Nos', unit_price: 0 }
+      ]
+    },
+    {
+      item_name: 'Standard Transfer Pump Package',
+      description:
+        'Complete supply of transfer pump package including Check Valve and Pressure Gauge.',
+      quantity: 1,
+      unit: 'Set',
+      unit_price: 6500,
+      is_composite_set: true,
+      sub_components: [
+        { item_name: 'Check Valve', quantity: 1, unit: 'Nos', unit_price: 0 },
+        { item_name: 'Pressure Gauge', quantity: 1, unit: 'Nos', unit_price: 0 }
+      ]
+    }
+  ]);
+
+  assert.strictEqual(
+    normalized[0].description,
+    'Offered SS316 impeller vs. specified cast iron; complete with Check Valve and Guide Rail.'
+  );
+  assert.strictEqual(
+    normalized[1].description,
+    'Offered Alternative: PVDF dosing head in lieu of PP with Pulsation Dampener and Injection Quill.'
+  );
+  // Plain redundant narrative without deviation keywords is still stripped
+  assert.strictEqual(normalized[2].description, '');
+});
+
+test('Batch A: infers per-unit scaling from explicit per-unit text cues while preserving explicit fixed aggregate totals', () => {
+  const normalized = normalizeExtractedLineItems([
+    // Case 1: Parent qty=5, explicit per-unit cue on parent ("Each supplied with...") + mixed shared fixed control panel
+    {
+      item_name: 'Submersible Sewage Pump',
+      description: 'Each supplied with non-return valve and duckfoot bend',
+      quantity: 5,
+      unit: 'Nos',
+      unit_price: 9200,
+      is_composite_set: true,
+      sub_components: [
+        { item_name: 'Check Valve DN80', quantity: 1, unit: 'Nos', unit_price: 0 },
+        { item_name: 'Common Local Control Panel', quantity: 1, qty_mode: 'fixed', unit: 'Lot', unit_price: 0 }
+      ]
+    },
+    // Case 2: Parent qty=3, explicit "1/unit" cue on sub-component even when AI emitted default qty_mode="fixed" & scale=false
+    {
+      item_name: 'Anoxic Tank Mixer',
+      quantity: 3,
+      unit: 'Nos',
+      unit_price: 0,
+      is_composite_set: true,
+      scale_sub_components_with_parent: false,
+      sub_components: [
+        { item_name: 'SS316 Guide Rail System (1/unit)', quantity: 1, qty_mode: 'fixed', unit: 'Set', unit_price: 0 },
+        { item_name: 'Lifting Davit Arm (per set)', quantity: 1, qty_mode: 'fixed', unit: 'Nos', unit_price: 0 }
+      ]
+    },
+    // Case 3: Parent qty=5, explicit fixed aggregate totals (qty=5) MUST NOT be scaled to 25
+    {
+      item_name: 'Raw Water Transfer Pump',
+      description: 'Each with discharge isolation valve',
+      quantity: 5,
+      unit: 'Nos',
+      unit_price: 7800,
+      is_composite_set: true,
+      scale_sub_components_with_parent: false,
+      sub_components: [
+        { item_name: 'Discharge Isolation Valve (Total 5 Nos)', quantity: 5, qty_mode: 'fixed', unit: 'Nos', unit_price: 0 }
+      ]
+    }
+  ]);
+
+  // Case 1: Check Valve scales 1 -> 5; Common Control Panel stays fixed at 1
+  assert.strictEqual(normalized[0].scale_sub_components_with_parent, true);
+  assert.strictEqual(normalized[0].sub_components?.[0].qty_mode, 'per_unit');
+  assert.strictEqual(normalized[0].sub_components?.[1].qty_mode, 'fixed');
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(normalized[0].sub_components![0], 5, normalized[0].scale_sub_components_with_parent)
+      .effectiveQty,
+    5
+  );
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(normalized[0].sub_components![1], 5, normalized[0].scale_sub_components_with_parent)
+      .effectiveQty,
+    1
+  );
+
+  // Case 2: Both per-unit cued subs scale 1 -> 3
+  assert.strictEqual(normalized[1].scale_sub_components_with_parent, true);
+  assert.strictEqual(normalized[1].sub_components?.[0].qty_mode, 'per_unit');
+  assert.strictEqual(normalized[1].sub_components?.[1].qty_mode, 'per_unit');
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(normalized[1].sub_components![0], 3, normalized[1].scale_sub_components_with_parent)
+      .effectiveQty,
+    3
+  );
+
+  // Case 3: Explicit fixed aggregate total stays 5 (never 25)
+  assert.strictEqual(normalized[2].scale_sub_components_with_parent, false);
+  assert.strictEqual(normalized[2].sub_components?.[0].qty_mode, 'fixed');
+  assert.strictEqual(
+    resolveSubComponentDisplayQty(normalized[2].sub_components![0], 5, normalized[2].scale_sub_components_with_parent)
+      .effectiveQty,
+    5
+  );
+});
+
 (async () => {
   for (const run of pendingAsyncTests) {
     await run();

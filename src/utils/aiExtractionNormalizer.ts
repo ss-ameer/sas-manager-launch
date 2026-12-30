@@ -768,6 +768,13 @@ function parseOptionalBooleanFlag(val: unknown): boolean | undefined {
  * - If any sub-component explicitly carries `is_per_unit: true` or `qty_mode: 'per_unit'`,
  *   enables `scale_sub_components_with_parent: true` so per-unit quantities never print unscaled.
  */
+const SUB_PER_UNIT_CUE_RE =
+  /(?:\bper\s+(?:unit|set|pump|mixer|vessel|skid|system|train|filter|no\.?|nos\.?)\b|\b\d+(?:\.\d+)?\s*\/\s*(?:unit|set|ea(?:ch)?)\b|\/\s*(?:unit|set)\b|\beach\b(?!\s+item\b))/i;
+const PARENT_PER_UNIT_CUE_RE =
+  /(?:\bper\s+(?:unit|set|pump|mixer|vessel|skid|system|train|filter)\b|\beach\s+(?:with|unit|pump|mixer|vessel|skid|set|includes?|including|complete\s+with|supplied\s+with|equipped\s+with)\b|\bfor\s+each\b|\b\d+(?:\.\d+)?\s*\/\s*(?:unit|set)\b)/i;
+const AGGREGATE_TOTAL_CUE_RE =
+  /(?:\btotal\b|\baggregate\b|\bin\s+total\b|\boverall\b|\bfor\s+all\b|\bcombined\b|\bcommon\b|\bshared\b)/i;
+
 export function resolveExtractedIncludedItemsScaling(
   rawItem: any,
   subs: LineItemComponent[]
@@ -799,6 +806,51 @@ export function resolveExtractedIncludedItemsScaling(
       scale_sub_components_with_parent: true,
       sub_components: normalizedSubs
     };
+  }
+
+  // Fallback: when parent quantity > 1, infer per-unit scaling from explicit per-unit text cues
+  // ("per unit", "per set", "each", "1/unit") unless sub-components were explicitly fixed with aggregate total counts.
+  const parentQty = Number(rawItem?.quantity) || 1;
+  if (parentQty > 1 && subs.length > 0) {
+    const parentText = [rawItem?.item_name, rawItem?.name, rawItem?.description, rawItem?.remarks]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean)
+      .join(' ');
+    const parentHasPerUnitCue = PARENT_PER_UNIT_CUE_RE.test(parentText);
+
+    let inferredAnyPerUnit = false;
+    const inferredSubs = subs.map((sub) => {
+      const subText = [sub.item_name, sub.description, sub.remark]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+        .join(' ');
+      const subHasPerUnitCue = SUB_PER_UNIT_CUE_RE.test(subText);
+      const subHasAggregateCue = AGGREGATE_TOTAL_CUE_RE.test(subText);
+      const subQty = Number(sub.quantity) || 0;
+      const isExplicitFixedAggregate =
+        sub.qty_mode === 'fixed' && (subQty >= parentQty || subHasAggregateCue || !subHasPerUnitCue);
+
+      if (isExplicitFixedAggregate || subHasAggregateCue) {
+        return sub;
+      }
+
+      if (subHasPerUnitCue || (parentHasPerUnitCue && sub.qty_mode !== 'fixed' && subQty > 0 && subQty < parentQty)) {
+        inferredAnyPerUnit = true;
+        return { ...sub, qty_mode: 'per_unit' as const };
+      }
+
+      return sub;
+    });
+
+    if (inferredAnyPerUnit) {
+      const finalizedSubs = inferredSubs.map((s) =>
+        s.qty_mode ? s : { ...s, qty_mode: 'fixed' as const }
+      );
+      return {
+        scale_sub_components_with_parent: true,
+        sub_components: finalizedSubs
+      };
+    }
   }
 
   if (explicitParentFlag === false) {
@@ -898,6 +950,9 @@ const COMPONENT_ONLY_KEYS_ON_COMPOSITE = new Set([
  * Detects whether a parent description on a composite set is just a redundant AI-synthesized
  * narrative summary repeating the item title, attributes, or sub-component list.
  */
+const COMPOSITE_DEVIATION_CLAUSE_RE =
+  /\b(?:vs\.?(?=\s|$|\b)|versus\b|in\s+lieu\s+of\b|deviations?\b|instead\s+of\b|alternative\s+to\b|offered\s+alternative\b|clarifications?\b)/i;
+
 function isRedundantCompositeNarrativeDescription(
   desc: string,
   itemName: string,
@@ -905,6 +960,9 @@ function isRedundantCompositeNarrativeDescription(
 ): boolean {
   const d = desc.trim();
   if (!d) return true;
+  if (COMPOSITE_DEVIATION_CLAUSE_RE.test(d)) {
+    return false;
+  }
   const dLower = d.toLowerCase();
   const nameLower = itemName.trim().toLowerCase();
 
@@ -946,7 +1004,7 @@ function isRedundantCompositeNarrativeDescription(
 const SECTION_HEADER_PREFIX_RE =
   /^(?:part|section|group|schedule|package)\s*(?:[0-9]+|[ivxlcdm]+|[a-z])(?:\s*[:\-–—.]\s*|\s+)(.+)$/i;
 const OPTIONAL_ITEM_TEXT_RE =
-  /(?:^\s*(?:\[\s*opt\.?\s*\]|\[\s*optional(?:\s*\/\s*add-?on)?\s*\]|\(\s*opt\.?\s*\)|\(\s*optional\s*\)|optional\s*[:\-–—])|\(\s*optional\s*\)\s*$|\[\s*opt\.?\s*\]\s*$|\[\s*optional\s*\]\s*$)/i;
+  /(?:^\s*(?:\[\s*opt\.?\s*\]|\[\s*optional(?:\s*\/\s*add-?on)?\s*\]|\(\s*opt\.?\s*\)|\(\s*optional\s*\)|optional\s*(?:[:\-–—]|\s+))|\(\s*optional\s*\)\s*$|\[\s*opt\.?\s*\]\s*$|\[\s*optional\s*\]\s*$)/i;
 const OPTIONAL_LABEL_RE = /(?:^|\b)(?:optional|add-?on)(?:\b|$)/i;
 const NAMED_COMPETING_OPTION_RE =
   /^option(?:\s+|-|#)?(?:[a-z](?:\b|[\s\-–—:(\/])|[0-9]+(?:\b|[\s\-–—:(\/]))/i;

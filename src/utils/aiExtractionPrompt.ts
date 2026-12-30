@@ -72,12 +72,12 @@ REQUIRED JSON OUTPUT FORMAT:
       "cogs_amount": null,
       "remarks": null,
       "is_composite_set": false,
-      "scale_sub_components_with_parent": false,
+      "scale_sub_components_with_parent": null,
       "sub_components": [
         {
           "item_name": "string",
           "quantity": 1,
-          "qty_mode": "fixed",
+          "qty_mode": null,
           "unit": "Nos",
           "unit_price": 0,
           "is_included_accessory": true,
@@ -127,16 +127,18 @@ HIGH-PRECISION EXTRACTION RULES FOR ENTITIES, CONTACTS & COMMERCIAL TERMS:
    - contact_email: Extract valid email addresses (e.g. rajesh.menon@apexindustrial.com, purchase@arpco.ae). DO NOT leave empty if an email appears anywhere in the text or signature.
    - contact_phone: Extract mobile or landline numbers (e.g. "+971 55 267 0574", "+971 2 5591110", "050-1234567"). DO NOT leave empty if a phone/mobile string is present.
 
-3. COMMERCIAL TERMS & VAT MODE:
+3. COMMERCIAL TERMS, VAT MODE & DOCUMENT-LEVEL NOTES:
    - price_basis: Extract Incoterms or Price Basis if mentioned (e.g., "Ex-Warehouse Ajman", "Ex-Works Warehouse", "DDP Client Site", "CIF", "FOB").
    - delivery_period: Extract global delivery lead time or period if mentioned (e.g., "12-14 Weeks", "Ex-Stock", "4-6 Weeks from advance", "As mentioned against each item").
    - payment_terms: Extract payment terms if mentioned (e.g., "50% advance, 50% immediate upon readiness at factory", "100% Advance against PI", "30 days PDC").
    - validity_days: Extract offer validity in numeric days if mentioned (e.g., "Validity: 30 days" -> 30).
    - tax_mode: If price mentions "+ VAT", "Excl. VAT", or "5% VAT Extra", set "taxes_extra". If "Incl. VAT" or "VAT Included", set "tax_calculated". If "0% VAT" or "Zero-Rated / Export", set "tax_exempt".
+   - remarks (CRITICAL — DOCUMENT-LEVEL NOTES, DEVIATIONS & EXCLUSIONS): Extract ALL document-level "NOTES", "DEVIATIONS", "EXCLUSIONS", "CLARIFICATIONS", and "IMPORTANT NOTES" sections verbatim (preserving numbered or bulleted lines) into the top-level "remarks" field. Never omit or drop document-level exclusions or deviations.
 
 4. LINE ITEMS, CORE FIELDS, FLOW RATE VS. VOLUME & COMPOSITE SUB-COMPONENTS:
    - currency: Detect the document's primary commercial currency ("USD" or "AED"). If table headers or values say "Unit Price (USD)", "Total Price (USD)", "USD", or "$", set "currency": "USD". Otherwise default to "AED".
    - unit_price & unit_price_aed: Extract the exact numeric unit rate shown in the document table or text (e.g. "Unit Price - AED 207,150.00 + VAT" -> 207150.00) into BOTH "unit_price" and "unit_price_aed" WITHOUT performing any currency conversion. NEVER set unit_price to 0 when the text or table shows a package price!
+   - PENDING / EXPLICIT 0.00 ITEMS (STRICT NO-INVENTION GUARDRAIL): Whenever the source explicitly shows 0, 0.00, TBA, TBD, Pending, or Awaited (e.g., "Unit Price: 0.00", "Awaited from factory") for price or omits brand/make on an item, strictly keep "unit_price": 0, "unit_price_aed": 0, and "brand_make": null — NEVER invent, guess, or backfill a brand or price!
    - item_name: Extract the primary bold heading or equipment name of the line item (e.g. "AUTOMATIC DUPLEX MMF SYSTEM 10 LPS" or "RO PRESSURE VESSEL - 8\\" x 6E, 300PSI").
    - DEDICATED CORE FIELDS (NEVER DUPLICATE IN attributes):
      * Route Brand / Make strictly into "brand_make", Model / Part No. into "model_part_no", Country of Origin into "country_of_origin", and item-level Availability / Delivery / Lead Time into "lead_time_note".
@@ -152,16 +154,16 @@ HIGH-PRECISION EXTRACTION RULES FOR ENTITIES, CONTACTS & COMMERCIAL TERMS:
    - COMPOSITE SETS & PARENT ANTI-BLEED DISCIPLINE (is_composite_set & sub_components):
      * When a line item lists "Including with followings:", "Includes:", "Complete Skid Mounted", or included components/accessories, set "is_composite_set": true and extract EVERY component into "sub_components" with "unit_price": 0 and "is_included_accessory": true (unless individually priced), keeping the package price in the parent item's "unit_price".
      * On composite sets, keep parent "attributes" STRICTLY to system-level specs ("Flow Rate", "Arrangement", system-wide "Design Pressure"). Do NOT bleed sub-component valve models (e.g. "WS3"), multi-vendor brand blends (e.g. "AVENTURA / AQUAFIL / Clack (USA)"), sub-item origin, or vessel/valve-only specs onto the parent item when those components live in "sub_components"!
-     * Leave parent "description" null or "" on composite sets when the system is already structured in "sub_components" + "attributes" — do NOT synthesize a redundant narrative summary paragraph.
+     * Leave parent "description" null or "" on composite sets when the system is already structured in "sub_components" + "attributes" — do NOT synthesize a redundant narrative summary paragraph. EXCEPTION (CRITICAL): Whenever the source contains a comparative or deviation clause (e.g., "vs. ...", "versus ...", "in lieu of ...", "instead of ...", "Deviation: ...", "Offered Alternative: ..."), you MUST preserve that clause verbatim on the parent item's "description" field even for composite items — NEVER truncate or drop deviation text!
    - STRUCTURED SUB-COMPONENTS & STRICT NO-FABRICATION:
      * For EACH sub-component, populate dedicated "brand_make", "model_part_no", "country_of_origin", and structured "attributes": [{ "key": "...", "value": "..." }] whenever present in the source (e.g. Clack WS3 valve -> brand_make: "Clack", model_part_no: "WS3", country_of_origin: "USA", attributes: [{ "key": "In/Out Size", "value": "3\\"" }, { "key": "Installation", "value": "Top Mount" }, { "key": "Operation", "value": "Automatic, Programmable" }, { "key": "Application", "value": "Filtration" }]).
      * Preserve the exact PDF wording and technical terms verbatim for each sub-component's "item_name" and "description" without paraphrasing, hallucinating, or silently dropping any listed included item.
      * Use sub-component "description" ONLY for genuine multi-line composition details that do not fit simple key-value pairs (e.g. multi-layer graded filter media breakdowns with Anthracite / Silica Sand / Gravel weights & bag counts).
      * STRICT NO-FABRICATION RULE: Leave sub-component "remark" null or "" when the source has no remark. NEVER invent placeholder text like "Standard", "N/A", "Included", or "Standard accessory" on items like Vacuum Breaker, Flange Kits, or Riser Pipes!
-     * PARENT QTY > 1 & SUB-COMPONENT QUANTITY / AUTO-SCALE ACCURACY (CRITICAL):
-       1) PREFERRED — Extract the LITERAL total line quantity stated on the PDF for each sub-component (e.g., if parent quantity is 2 ("02 Nos." vessels) and the PDF says "2 x Top and bottom distribution system" or "MAV: 1 No.", return sub_component quantity: 2 or 1 with "qty_mode": "fixed" and parent "scale_sub_components_with_parent": false).
-       2) ALTERNATIVE — Only if you divide the stated PDF count by the parent quantity to express a PER-UNIT sub-component quantity (e.g., 2 / 2 = 1 per vessel), you MUST set parent "scale_sub_components_with_parent": true AND that sub-component's "qty_mode": "per_unit" (and "qty_mode": "fixed" on any sibling whose quantity must NOT multiply by parent quantity).
-       3) NEVER return a divided per-unit sub-component quantity while leaving "scale_sub_components_with_parent": false! Never halve duplex/multi-unit hardware counts silently and never fabricate counts.
+     * PARENT QTY > 1 & SUB-COMPONENT SCALING RULE (UNAMBIGUOUS — CRITICAL):
+       1) PER-UNIT SUB-COMPONENTS: Whenever parent "quantity" > 1 and sub-components are listed per unit or per set (e.g., "1 x ..." per unit/pump/mixer, "each with ...", "per unit", "per set"), ALWAYS emit parent "scale_sub_components_with_parent": true AND each per-unit sub-component's "qty_mode": "per_unit" (and set "qty_mode": "fixed" only on any individual shared sibling that does NOT multiply by parent quantity).
+       2) AGGREGATE TOTAL SUB-COMPONENTS: Set "scale_sub_components_with_parent": false and "qty_mode": "fixed" ONLY when the source explicitly states aggregate total quantities across all parent units (e.g., "Total 5 Nos", or parent quantity 2 with "2 x Top and bottom distribution system").
+       3) NEVER emit per-unit sub-component counts while leaving "scale_sub_components_with_parent": false, and never silently halve or fabricate counts.
    - BOTH "key" and "value" strings MUST be non-empty strings for each attribute object.
 
 4. RAW EXCEL TAB-DELIMITED ROWS & COPY-PASTED TEXT RULES:

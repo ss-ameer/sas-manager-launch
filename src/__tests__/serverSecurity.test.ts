@@ -31,6 +31,8 @@ import {
   resolveModelAttemptTimeoutMs,
   DEFAULT_PER_ATTEMPT_TIMEOUT_MS,
   DEFAULT_DEEP_MODEL_TIMEOUT_MS,
+  DEFAULT_OVERALL_DEADLINE_MS,
+  FALLBACK_RESERVE_MS,
 } from '../../api/_lib/geminiHandlers';
 import vercelExtractEnquiry from '../../api/gemini/extract-enquiry';
 import vercelQuickAssist from '../../api/gemini/quick-assist';
@@ -636,27 +638,57 @@ async function runAllTests() {
     );
   });
 
-  await test('resolveModelAttemptTimeoutMs grants deep-reasoning models up to 35s while reserving fallback time under 50s deadline', () => {
+  await test('resolveModelAttemptTimeoutMs grants deep-reasoning models up to 28s while reserving 18s fallback time under 52s deadline', () => {
+    assert.equal(DEFAULT_OVERALL_DEADLINE_MS, 52_000);
+    assert.equal(DEFAULT_DEEP_MODEL_TIMEOUT_MS, 28_000);
+    assert.equal(FALLBACK_RESERVE_MS, 18_000);
+
     // Fast model stays capped at 22s
     assert.equal(
-      resolveModelAttemptTimeoutMs('gemini-helium', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 49_000, true),
+      resolveModelAttemptTimeoutMs('gemini-helium', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 51_000, true),
       22_000
     );
-    // Deep model gets full 35s when 49s remain (leaving 14s >= 10s reserve for fast fallback)
+    // Deep model gets full 28s when 51s remain (leaving 23s >= 18s reserve for fast fallback)
     assert.equal(
-      resolveModelAttemptTimeoutMs('gemini-4-hydrogen', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 49_000, true),
+      resolveModelAttemptTimeoutMs('gemini-4-hydrogen', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 51_000, true),
       DEFAULT_DEEP_MODEL_TIMEOUT_MS
     );
-    // Deep model trims to remaining - 10s reserve when primary hung for 22s (28s left -> 18s for hydrogen, 10s for flash-lite)
+    // Deep model trims to remaining - 18s reserve when primary hung for 22s (30s left -> 12s for hydrogen, 18s for flash-lite)
     assert.equal(
-      resolveModelAttemptTimeoutMs('gemini-4-hydrogen', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 28_000, true),
-      18_000
+      resolveModelAttemptTimeoutMs('gemini-4-hydrogen', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 30_000, true),
+      12_000
     );
-    // When no fallback remains, deep model can use full remaining budget up to 35s
+    // When no fallback remains, deep model can use full remaining budget up to 28s
     assert.equal(
       resolveModelAttemptTimeoutMs('gemini-4-hydrogen', DEFAULT_PER_ATTEMPT_TIMEOUT_MS, 28_000, false),
       28_000
     );
+  });
+
+  await test('resolveModelAttemptTimeoutMs: after 4.5s gemini-helium failure, gemini-4-hydrogen caps at 28s and leaves >= 18s for flash-lite fallback', () => {
+    const remainingAfterHeliumMs = DEFAULT_OVERALL_DEADLINE_MS - 4_500; // 47,500ms
+    const hydrogenTimeoutMs = resolveModelAttemptTimeoutMs(
+      'gemini-4-hydrogen',
+      DEFAULT_PER_ATTEMPT_TIMEOUT_MS,
+      remainingAfterHeliumMs,
+      true
+    );
+    assert.equal(hydrogenTimeoutMs, 28_000);
+
+    const remainingForFlashLiteMs = remainingAfterHeliumMs - hydrogenTimeoutMs;
+    assert.ok(
+      remainingForFlashLiteMs >= 18_000,
+      `Expected >= 18,000ms reserved for flash-lite fallback, got ${remainingForFlashLiteMs}ms`
+    );
+    assert.equal(remainingForFlashLiteMs, 19_500);
+
+    const flashLiteTimeoutMs = resolveModelAttemptTimeoutMs(
+      'gemini-3.5-flash-lite',
+      DEFAULT_PER_ATTEMPT_TIMEOUT_MS,
+      remainingForFlashLiteMs,
+      false
+    );
+    assert.equal(flashLiteTimeoutMs, 19_500);
   });
 
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
