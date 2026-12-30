@@ -5,6 +5,7 @@ import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_STUDIO, ESCAPE_PRIORITY_NESTED_MODAL, ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
 import { sanitizeAuditPayload } from '../utils/sanitizeAuditLog';
 import { mergeFreshSubComponentsIntoStudioSubs } from '../utils/catalogVariantUtils';
+import { findSafeCatalogMatchForExtractedItem } from '../utils/quotationHydrationHelpers';
 import {
   prepareAttachmentsForSave,
   resolveAttachmentUrl,
@@ -4475,15 +4476,19 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
         const extractedModel = String(item.model_part_no || '').trim();
         const extractedOrigin = String(item.country_of_origin || '').trim();
 
-        // Auto-match against workspace Products Catalog by SKU, Model, or Name
-        const matchedCatalogProd = (products || []).find((p) => {
-          if (p.is_deleted) return false;
-          if (item.sku && p.sku && p.sku.toLowerCase() === String(item.sku).toLowerCase()) return true;
-          if (extractedModel && p.model_part_no && p.model_part_no.toLowerCase() === extractedModel.toLowerCase()) return true;
-          const pName = (p.name || '').toLowerCase().trim();
-          const cTitle = (parsedTitleSpec.title || '').toLowerCase().trim();
-          return Boolean(pName && cTitle && (pName === cTitle || (cTitle.length > 5 && pName.includes(cTitle))));
-        });
+        // Auto-match against workspace Products Catalog ONLY by explicit SKU or Model,
+        // and never overwrite explicit 0.00 / pending-pricing items (leave name matches to catalogSmartMatch)
+        const matchedCatalogProd = findSafeCatalogMatchForExtractedItem<Product>(
+          {
+            sku: item.sku,
+            model_part_no: extractedModel,
+            unit_price: price,
+            lead_time_note: item.lead_time_note,
+            description: rawDesc,
+            item_name: parsedTitleSpec.title || rawName
+          },
+          products
+        );
 
         const finalUnitPrice =
           price > 0
@@ -6003,6 +6008,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               ...(deliveryPeriod.trim() ? { delivery_period: deliveryPeriod.trim() } : {}),
               ...(paymentTerms.trim() ? { payment_terms: paymentTerms.trim() } : {}),
               ...(Number(validityDays) > 0 ? { validity_days: Number(validityDays) } : {}),
+              ...(!activeDraftQuote.custom_notes?.trim() && remarks.trim()
+                ? { custom_notes: remarks.trim() }
+                : {}),
               tax_mode: resolvedTaxMode,
               subtotal: totals.subtotal,
               tax_amount: totals.tax_amount,

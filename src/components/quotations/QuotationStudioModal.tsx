@@ -12,6 +12,12 @@ import { DiscardChangesModal } from '../common/DiscardChangesModal';
 import { ConfirmActionModal } from '../common/ConfirmActionModal';
 import { resolveLineItemSectionLabel } from '../../utils/quotationEngine';
 import {
+  findLinkedStudioCatalogProduct,
+  resolveOptionalLineItemFlag,
+  resolveInitialQuotationNotes,
+  shouldPreserveCustomNotesOnPresetApply
+} from '../../utils/quotationHydrationHelpers';
+import {
   resolveStudioHydrationTargetKey,
   shouldRunStudioHydration,
   mergeRehydratedLineItemBlobs,
@@ -2272,8 +2278,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     return 30;
   });
   const [customNotes, setCustomNotes] = useState<string>(() => {
-    if (editingQuotation?.custom_notes != null) return editingQuotation.custom_notes;
-    return editingQuotation?.applied_terms ?? '';
+    if (editingQuotation?.custom_notes?.trim()) return editingQuotation.custom_notes;
+    if (editingQuotation?.applied_terms?.trim()) return editingQuotation.applied_terms;
+    if (enquiry?.remarks?.trim()) return enquiry.remarks.trim();
+    return editingQuotation?.custom_notes ?? editingQuotation?.applied_terms ?? '';
   });
 
   // Per-item visible attributes mapping: itemId -> string[]
@@ -3093,10 +3101,12 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
             ''
         );
         setCustomNotes(
-          targetQuote.custom_notes ||
-            targetQuote.applied_terms ||
-            profile?.default_notes ||
-            'All prices are subject to availability at the time of firm order.'
+          resolveInitialQuotationNotes({
+            quoteCustomNotes: targetQuote.custom_notes,
+            quoteAppliedTerms: targetQuote.applied_terms,
+            enquiryRemarks: enquiry?.remarks,
+            profileDefaultNotes: profile?.default_notes
+          })
         );
         setHeaderLayout(targetQuote.header_layout || profile?.header_layout || 'split');
         setShowBankDetails(targetQuote.show_bank_details ?? profile?.show_bank_details ?? true);
@@ -3320,11 +3330,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                     ? QuotationRepository.roundCurrency(Number(li.total_price) || 0)
                     : QuotationRepository.roundCurrency(qty * rate);
                 const rawOpt = String((li as any).option_designation || li.option || prevIt?.option || '').trim();
-                const isLetteredOrBaselineOpt = /^(Option\s+[A-Z0-9]+|Baseline|Default|Included)/i.test(rawOpt);
-                const isOptionalOrAlt =
-                  !isLetteredOrBaselineOpt &&
-                  (/optional|add-?on/i.test(rawOpt) ||
-                    Boolean((li as any).is_optional ?? prevIt?.is_optional));
+                const isOptionalOrAlt = resolveOptionalLineItemFlag({
+                  effectiveOptionLabel: rawOpt,
+                  itemIsOptional: Boolean((li as any).is_optional ?? prevIt?.is_optional)
+                });
                 const deliveryNote =
                   (li.lead_time_note && li.lead_time_note !== 'Ex-Stock / Standard' ? li.lead_time_note : '') ||
                   ((li as any).delivery_time && (li as any).delivery_time !== 'Ex-Stock / Standard' ? (li as any).delivery_time : '') ||
@@ -3525,8 +3534,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
             ''
         );
         setCustomNotes(
-          profile?.default_notes ||
-            'All prices are subject to availability at the time of firm order.'
+          resolveInitialQuotationNotes({
+            enquiryRemarks: enquiry?.remarks,
+            profileDefaultNotes: profile?.default_notes
+          })
         );
         setLayoutBlocks(
           ensureSpecializedDocumentBlocks(
@@ -3563,10 +3574,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                 ? QuotationRepository.roundCurrency(Number(li.total_price) || 0)
                 : QuotationRepository.roundCurrency(qty * rate);
             const rawOpt = String((li as any).option_designation || li.option || '').trim();
-            const isLetteredOrBaselineOpt = /^(Option\s+[A-Z0-9]+|Baseline|Default|Included)/i.test(rawOpt);
-            const isOptionalOrAlt =
-              !isLetteredOrBaselineOpt &&
-              (/optional|add-?on/i.test(rawOpt) || Boolean((li as any).is_optional));
+            const isOptionalOrAlt = resolveOptionalLineItemFlag({
+              effectiveOptionLabel: rawOpt,
+              itemIsOptional: Boolean((li as any).is_optional)
+            });
             const deliveryNote =
               (li.lead_time_note && li.lead_time_note !== 'Ex-Stock / Standard' ? li.lead_time_note : '') ||
               ((li as any).delivery_time && (li as any).delivery_time !== 'Ex-Stock / Standard' ? (li as any).delivery_time : '') ||
@@ -3945,6 +3956,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                 pages.length === 1
                   ? cleanBaseName
                   : `${cleanBaseName} (Page ${page.pageNumber}/${page.totalPages})`;
+              const resolvedPlacement: 'cover_before' | 'annex_after' =
+                pages.length === 1 && /cover/i.test(cleanBaseName)
+                  ? 'cover_before'
+                  : 'annex_after';
               newPageAttachments.push({
                 id: `annex_${Date.now()}_${idx}_p${page.pageNumber}_${Math.random().toString(36).slice(2, 6)}`,
                 name: pageTitle,
@@ -3953,14 +3968,14 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                 type: 'image/jpeg',
                 size: assetSize,
                 uploadedAt: new Date().toISOString(),
-                page_placement:
-                  pages.length === 1 && /cover/i.test(cleanBaseName)
-                    ? 'cover_before'
-                    : 'annex_after',
+                page_placement: resolvedPlacement,
                 render_as_annex_page: true,
                 full_bleed: false,
                 exclude_from_page_count: false,
-                show_title_on_annex: QuotationRepository.resolveShowTitleOnAnnex({ name: pageTitle })
+                show_title_on_annex:
+                  resolvedPlacement === 'cover_before'
+                    ? false
+                    : QuotationRepository.resolveShowTitleOnAnnex({ name: pageTitle })
               });
             }
             setFlyerAttachments((prev) => [...prev, ...newPageAttachments]);
@@ -4715,7 +4730,11 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     if (preset.secondary_signatory_title) setSecondarySignatoryTitle(preset.secondary_signatory_title);
     if (preset.company_seal_url !== undefined) setCompanySealUrl(preset.company_seal_url || '');
     if (preset.signature_image_url !== undefined) setSignatureImageUrl(preset.signature_image_url || '');
-    const hasExplicitCustomNotes = Boolean(!isBaselineQuote && activeQuote?.custom_notes?.trim());
+    const hasExplicitCustomNotes = shouldPreserveCustomNotesOnPresetApply({
+      isBaselineQuote,
+      activeQuoteCustomNotes: activeQuote?.custom_notes,
+      enquiryRemarks: enquiry?.remarks
+    });
     if (!hasExplicitCustomNotes && preset.notes_template !== undefined) {
       setCustomNotes(preset.notes_template || '');
     }
@@ -5225,10 +5244,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
           }
 
           const optLabel = (li.option || (li as any).option_designation || '').trim();
-          const isLetteredOrBaselineOpt = /^(Option\s+[A-Z0-9]+|Baseline|Default|Included)/i.test(optLabel);
-          const isOptionalFromOption =
-            !isLetteredOrBaselineOpt &&
-            (/optional|add-?on/i.test(optLabel) || Boolean((li as any).is_optional));
+          const isOptionalFromOption = resolveOptionalLineItemFlag({
+            effectiveOptionLabel: optLabel,
+            itemIsOptional: Boolean((li as any).is_optional)
+          });
 
           return {
             id: li.id || `item_${idx}`,
@@ -5307,15 +5326,12 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       const effectiveProductId = isExplicitlyUnlinked
         ? undefined
         : itemLinkedProductIds[itemKey] || item.product_id;
-      const rawMatchedCatalogProduct = isExplicitlyUnlinked
-        ? undefined
-        : workspaceProducts.find(
-            (p) =>
-              (effectiveProductId && p.id === effectiveProductId) ||
-              (item.sku && p.sku && p.sku.toLowerCase() === item.sku.toLowerCase()) ||
-              (item.item_name &&
-                (p.name || p.description || '').trim().toLowerCase() === item.item_name.trim().toLowerCase())
-          );
+      const rawMatchedCatalogProduct = findLinkedStudioCatalogProduct<Product>(
+        item,
+        effectiveProductId,
+        isExplicitlyUnlinked,
+        workspaceProducts
+      );
       const matchedCatalogProduct = rawMatchedCatalogProduct
         ? resolveEffectiveCatalogProduct(rawMatchedCatalogProduct, workspaceProducts)
         : undefined;
@@ -6097,11 +6113,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         prevIt?.availability ||
         'Ex-Stock / Standard';
       const optLabel = (li.option || (li as any).option_designation || prevIt?.option || '').trim();
-      const isLetteredOrBaselineOpt = /^(Option\s+[A-Z0-9]+|Baseline|Default|Included)/i.test(optLabel);
-      const isOptionalFromOption =
-        !isLetteredOrBaselineOpt &&
-        (/optional|add-?on/i.test(optLabel) ||
-          Boolean((li as any).is_optional ?? prevIt?.is_optional));
+      const isOptionalFromOption = resolveOptionalLineItemFlag({
+        effectiveOptionLabel: optLabel,
+        itemIsOptional: Boolean((li as any).is_optional ?? prevIt?.is_optional)
+      });
 
       return {
         ...(prevIt || {}),
@@ -6927,11 +6942,12 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
         customNotes &&
         customNotes.includes('1. Please quote our Purchase Order number on all Delivery Notes')
       ) {
-        const fallbackNotes =
-          editingQuotation?.notes ||
-          (enquiry as any)?.commercial_remarks ||
-          activeProfile?.default_notes ||
-          '';
+        const fallbackNotes = resolveInitialQuotationNotes({
+          quoteCustomNotes: editingQuotation?.custom_notes || editingQuotation?.notes,
+          enquiryRemarks: enquiry?.remarks || (enquiry as any)?.commercial_remarks,
+          profileDefaultNotes: activeProfile?.default_notes,
+          fallbackNotes: ''
+        });
         setCustomNotes(fallbackNotes);
       }
       const cleanQuoteNumber = cleanBaseRef.replace(/-R\d+$/i, '');
@@ -15770,7 +15786,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                               att.page_placement ||
                               (att.render_as_annex_page === false ? 'index_only' : 'annex_after');
                             const isRenderedSheet = activePlacement !== 'index_only';
-                            const showTitleInHeader = att.show_title_on_annex !== false;
+                            const showTitleInHeader =
+                              activePlacement === 'cover_before'
+                                ? att.show_title_on_annex === true
+                                : att.show_title_on_annex !== false;
                             const isFullBleed = Boolean(att.full_bleed);
                             const isExcludedFromCount = Boolean(
                               att.exclude_from_page_count || att.exclude_from_page_numbering

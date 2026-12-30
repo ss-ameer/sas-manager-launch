@@ -68,6 +68,7 @@ import {
   estimateSectionHeaderHeightMm,
   isNamedOptionGroup
 } from '../../utils/quotationEngine';
+import { resolveOptionalLineItemFlag } from '../../utils/quotationHydrationHelpers';
 import {
   QuotationTokenContext,
   buildQuotationTokenMap,
@@ -181,7 +182,7 @@ export const PdfOrImageSheetRenderer: React.FC<PdfOrImageSheetRendererProps> = (
     return (
       <img
         src={url}
-        alt={name || 'Document'}
+        alt=""
         className={className}
         style={style}
       />
@@ -882,19 +883,7 @@ export function resolveLineItemOptionalFlag(params: {
   compositeOverrideOptional?: boolean;
   itemIsOptional?: boolean;
 }): boolean {
-  if (typeof params.explicitOptionalOverride === 'boolean') {
-    return params.explicitOptionalOverride;
-  }
-  if (typeof params.compositeOverrideOptional === 'boolean') {
-    return params.compositeOverrideOptional;
-  }
-  const effectiveOptLabel = String(params.effectiveOptionLabel || '').trim();
-  const isLetteredOrBaselineItemOpt =
-    /^(Option\s+[A-Z0-9]+|Baseline|Default|Included)/i.test(effectiveOptLabel);
-  if (isLetteredOrBaselineItemOpt) {
-    return false;
-  }
-  return /optional|add-?on/i.test(effectiveOptLabel) || Boolean(params.itemIsOptional);
+  return resolveOptionalLineItemFlag(params);
 }
 
 export function splitLineItemsIntoChunks(
@@ -15414,7 +15403,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
               <>
                 {renderTopAccentBar()}
                 <div className="flex-1 flex flex-col items-center justify-center w-full my-2 overflow-hidden">
-                  {att.show_title !== false && att.name && (
+                  {att.show_title_on_annex === true && att.name && (
                     <div
                       className={`${typoScale.heading} font-bold uppercase tracking-wider mb-3 text-center`}
                       style={{ color: accentColor }}
