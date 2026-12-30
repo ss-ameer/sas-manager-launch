@@ -575,8 +575,8 @@ export class QuotationRepository {
   }
 
   /**
-   * Pure, deterministic deep-clone revision helper (R1 -> R2, etc.):
-   * - Computes nextRev = Math.max(source.revision_number || 1, ...(existingRevisions || []).map(q => q.revision_number || 1)) + 1
+   * Pure, deterministic deep-clone revision helper (R0 -> R1, R1 -> R2, etc.):
+   * - Computes nextRev = Math.max(finiteRev(source.revision_number), ...(existingRevisions || []).map(q => finiteRev(q.revision_number))) + 1 (defaulting non-numeric/missing revisions to 1)
    * - Generates a fresh ID, updates formatted_quote_ref with -R${nextRev}, sets status: 'Draft', and sets parent_quotation_id: source.id
    * - Deep-clones 100% of Phase 1–3.2 fields without shared reference mutation.
    */
@@ -925,10 +925,12 @@ export class QuotationRepository {
       profile?: Partial<WorkspaceDocumentProfile> | null;
     }
   ): Quotation {
+    const resolveRevNum = (rev: unknown): number =>
+      typeof rev === 'number' && Number.isFinite(rev) ? rev : 1;
     const nextRev =
       Math.max(
-        source.revision_number || 1,
-        ...(existingRevisions || []).map((q) => q.revision_number || 1)
+        resolveRevNum(source.revision_number),
+        ...(existingRevisions || []).map((q) => resolveRevNum(q.revision_number))
       ) + 1;
 
     const freshId = `quote_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -2594,13 +2596,15 @@ export class QuotationRepository {
     try {
       existingLocalList = (await getFromLocalStore<Quotation>(this.QUOTATIONS_STORE)) || [];
       if (docType === 'quotation' && quotation.enquiry_id) {
-        const targetRevNum = quotation.revision_number || 1;
+        const resolveRevNum = (rev: unknown): number =>
+          typeof rev === 'number' && Number.isFinite(rev) ? rev : 1;
+        const targetRevNum = resolveRevNum(quotation.revision_number);
         const sameRevMatches = existingLocalList.filter(
           (q) =>
             !q.is_deleted &&
             (q.document_type || 'quotation') === 'quotation' &&
             q.enquiry_id === quotation.enquiry_id &&
-            (q.revision_number || 1) === targetRevNum
+            resolveRevNum(q.revision_number) === targetRevNum
         );
         if (sameRevMatches.length > 0) {
           const exactMatch = sameRevMatches.find((q) => q.id === canonicalId);

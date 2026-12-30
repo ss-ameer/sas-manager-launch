@@ -161,6 +161,51 @@ async function runTestSuite() {
     assert.strictEqual(allEnquiryQuotes[1].revision_number, 0, 'R0 must come second');
   });
 
+  await test('treats R0 and R1 as distinct revisions during saveQuotation deduplication and keeps undefined revision_number -> 2 fallback', async () => {
+    const enq203Id = `enq_203_${runTag}`;
+    const r0 = await QuotationRepository.createQuotation({
+      workspace_id: wsAlpha,
+      workspaceId: wsAlpha,
+      enquiry_id: enq203Id,
+      quote_number: 'QT-2026-0099',
+      revision_number: 0,
+      status: 'Draft',
+      client_snapshot: { entity_name: 'Delta Water LLC' },
+      sender_snapshot: { entity_name: 'PureTech Solutions FZE' },
+      line_items: [],
+      tax_mode: 'taxes_extra',
+      subtotal: 1000,
+      freight_amount: 0,
+      tax_rate_percent: 5,
+      tax_amount: 50,
+      grand_total: 1050
+    });
+
+    // Save an R1 quote via saveQuotation — must NOT collide with or overwrite R0
+    const r1Saved = await QuotationRepository.saveQuotation({
+      ...r0,
+      id: `quote_r1_distinct_${runTag}`,
+      revision_number: 1,
+      formatted_quote_ref: 'QT-2026-0099-R1',
+      grand_total: 1200
+    });
+
+    assert.notStrictEqual(r1Saved.id, r0.id, 'R1 must keep its own ID and not conflate with R0');
+    const enquiryQuotes = await QuotationRepository.getQuotationsForEnquiry(enq203Id, wsAlpha);
+    assert.strictEqual(enquiryQuotes.length, 2, 'Both R0 and R1 must remain stored as distinct revisions');
+    assert.strictEqual(enquiryQuotes[0].revision_number, 1);
+    assert.strictEqual(enquiryQuotes[1].revision_number, 0);
+
+    // Legacy quote missing revision_number (undefined) still falls back to 1 -> 2
+    const legacyQuote: Quotation = {
+      ...r0,
+      revision_number: undefined as any,
+      formatted_quote_ref: 'QT-2026-0099-R1'
+    };
+    const clonedLegacy = QuotationRepository.cloneQuotationAsNextRevision(legacyQuote);
+    assert.strictEqual(clonedLegacy.revision_number, 2, 'Legacy undefined revision_number must increment to 2');
+  });
+
   // Group 3: Workspace Isolation
   console.log('Group 3: Workspace Scoping & Query Isolation');
   await test('enforces strict workspace boundaries for enquiries and dual-field lookups', async () => {
