@@ -1,5 +1,10 @@
 import { Attachment } from '../types';
-import { saveAttachmentBlob, getAttachmentBlob, deleteAttachmentBlob } from './db';
+import {
+  saveAttachmentBlob,
+  getAttachmentBlob,
+  deleteAttachmentBlob,
+  sharedBlobMemoryCache
+} from './db';
 import { jsPDF } from 'jspdf';
 
 export { deleteAttachmentBlob };
@@ -372,54 +377,74 @@ export async function rasterizePdfToPageImages(
     }
   }
 
-  const loadingTask = pdfjsLib.getDocument(docParam);
-  const pdfDoc = await loadingTask.promise;
-  const totalPages: number = pdfDoc.numPages || 1;
-  const pagesToRender = Math.min(totalPages, Math.max(1, maxPages));
+  let loadingTask: any = null;
+  let pdfDoc: any = null;
 
-  const results: RasterizedPdfPage[] = [];
+  try {
+    loadingTask = pdfjsLib.getDocument(docParam);
+    pdfDoc = await loadingTask.promise;
+    const totalPages: number = pdfDoc.numPages || 1;
+    const pagesToRender = Math.min(totalPages, Math.max(1, maxPages));
 
-  for (let p = 1; p <= pagesToRender; p++) {
-    const page = await pdfDoc.getPage(p);
-    const viewport = page.getViewport({ scale });
-    const width = Math.max(1, Math.round(viewport.width));
-    const height = Math.max(1, Math.round(viewport.height));
+    const results: RasterizedPdfPage[] = [];
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Could not initialize 2D canvas context for PDF page rasterization');
+    for (let p = 1; p <= pagesToRender; p++) {
+      const page = await pdfDoc.getPage(p);
+      const canvas = document.createElement('canvas');
+      try {
+        const viewport = page.getViewport({ scale });
+        const width = Math.max(1, Math.round(viewport.width));
+        const height = Math.max(1, Math.round(viewport.height));
+
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('Could not initialize 2D canvas context for PDF page rasterization');
+        }
+
+        // Solid white background for transparent PDF layers
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({
+          canvasContext: ctx,
+          viewport
+        }).promise;
+
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const pageFileName =
+          totalPages === 1
+            ? `${baseFileName}.jpg`
+            : `${baseFileName}-page-${p}.jpg`;
+        const pageFile = dataUrlToFile(dataUrl, pageFileName);
+
+        results.push({
+          pageNumber: p,
+          totalPages,
+          dataUrl,
+          file: pageFile,
+          width,
+          height
+        });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        try {
+          page?.cleanup?.();
+        } catch (_) {}
+      }
     }
 
-    // Solid white background for transparent PDF layers
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    await page.render({
-      canvasContext: ctx,
-      viewport
-    }).promise;
-
-    const dataUrl = canvas.toDataURL('image/jpeg', quality);
-    const pageFileName =
-      totalPages === 1
-        ? `${baseFileName}.jpg`
-        : `${baseFileName}-page-${p}.jpg`;
-    const pageFile = dataUrlToFile(dataUrl, pageFileName);
-
-    results.push({
-      pageNumber: p,
-      totalPages,
-      dataUrl,
-      file: pageFile,
-      width,
-      height
-    });
+    return results;
+  } finally {
+    try {
+      await pdfDoc?.destroy?.();
+    } catch (_) {}
+    try {
+      await loadingTask?.destroy?.();
+    } catch (_) {}
   }
-
-  return results;
 }
 
 /**
@@ -453,12 +478,15 @@ export async function compressPdfFile(
     };
   }
 
+  let loadingTask: any = null;
+  let pdfDoc: any = null;
+
   try {
     const pdfjs = await ensurePdfJsLoaded();
     const arrayBuffer = await file.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
-    const loadingTask = pdfjs.getDocument({ data: bytes });
-    const pdfDoc = await loadingTask.promise;
+    loadingTask = pdfjs.getDocument({ data: bytes });
+    pdfDoc = await loadingTask.promise;
     const numPages = pdfDoc.numPages || 1;
 
     // Limit client-side raster re-encoding to documents up to 60 pages for responsiveness
@@ -482,54 +510,62 @@ export async function compressPdfFile(
 
     for (let pageNum = 1; pageNum <= numPages; pageNum++) {
       const page = await pdfDoc.getPage(pageNum);
-      const baseViewport = page.getViewport({ scale: 1.0 });
-      const renderViewport = page.getViewport({ scale });
-
-      // Convert PDF points (72 pt = 1 inch = 25.4 mm) to mm
-      const pageWidthMm = Math.max(50, (baseViewport.width * 25.4) / 72);
-      const pageHeightMm = Math.max(50, (baseViewport.height * 25.4) / 72);
-      const orientation: 'p' | 'l' = pageWidthMm > pageHeightMm ? 'l' : 'p';
-
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(renderViewport.width);
-      canvas.height = Math.round(renderViewport.height);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas 2D context unavailable');
+      try {
+        const baseViewport = page.getViewport({ scale: 1.0 });
+        const renderViewport = page.getViewport({ scale });
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+        // Convert PDF points (72 pt = 1 inch = 25.4 mm) to mm
+        const pageWidthMm = Math.max(50, (baseViewport.width * 25.4) / 72);
+        const pageHeightMm = Math.max(50, (baseViewport.height * 25.4) / 72);
+        const orientation: 'p' | 'l' = pageWidthMm > pageHeightMm ? 'l' : 'p';
 
-      await page.render({
-        canvasContext: ctx,
-        viewport: renderViewport
-      }).promise;
+        canvas.width = Math.round(renderViewport.width);
+        canvas.height = Math.round(renderViewport.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-      const pageJpegDataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      if (!doc) {
-        doc = new jsPDF({
-          orientation,
-          unit: 'mm',
-          format: [pageWidthMm, pageHeightMm],
-          compress: true
-        });
-      } else {
-        doc.addPage([pageWidthMm, pageHeightMm], orientation);
-      }
+        await page.render({
+          canvasContext: ctx,
+          viewport: renderViewport
+        }).promise;
 
-      doc.addImage(
-        pageJpegDataUrl,
-        'JPEG',
-        0,
-        0,
-        pageWidthMm,
-        pageHeightMm,
-        undefined,
-        'FAST'
-      );
+        const pageJpegDataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
 
-      if (onProgress) {
-        onProgress(Math.min(90, Math.round((pageNum / numPages) * 85)));
+        if (!doc) {
+          doc = new jsPDF({
+            orientation,
+            unit: 'mm',
+            format: [pageWidthMm, pageHeightMm],
+            compress: true
+          });
+        } else {
+          doc.addPage([pageWidthMm, pageHeightMm], orientation);
+        }
+
+        doc.addImage(
+          pageJpegDataUrl,
+          'JPEG',
+          0,
+          0,
+          pageWidthMm,
+          pageHeightMm,
+          undefined,
+          'FAST'
+        );
+
+        if (onProgress) {
+          onProgress(Math.min(90, Math.round((pageNum / numPages) * 85)));
+        }
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        try {
+          page?.cleanup?.();
+        } catch (_) {}
       }
     }
 
@@ -583,6 +619,13 @@ export async function compressPdfFile(
       wasCompressed: false,
       badgeText: `${formatByteSize(originalSize)}`
     };
+  } finally {
+    try {
+      await pdfDoc?.destroy?.();
+    } catch (_) {}
+    try {
+      await loadingTask?.destroy?.();
+    } catch (_) {}
   }
 }
 
@@ -1065,8 +1108,8 @@ export async function purgeOrphanedBucketFiles(
 
 export const INLINE_DATA_URI_MAX_BYTES = 16384; // 16 KB threshold for Firestore 4 KiB Enterprise Read Unit protection
 
-// Fast in-memory mirror of offloaded IndexedDB blobs so synchronous deserializers (docToQuotation, normalizeBill, normalizeEnquiry) can resolve immediately once loaded
-const inMemoryBlobCache = new Map<string, string>();
+// Uses the single shared bounded LRU cache from db.ts so synchronous deserializers
+// share one RAM budget and deleteAttachmentBlob always evicts cleanly.
 const pendingBlobPreloads = new Set<string>();
 
 /**
@@ -1086,7 +1129,7 @@ export function computeDataUriStorageKey(prefix: string, dataUri: string): strin
 
 export function offloadDataUriToLocalStore(dataUri: string, preferredKey?: string, prefix: string = 'asset'): string {
   const key = (preferredKey && preferredKey.trim()) || computeDataUriStorageKey(prefix, dataUri);
-  inMemoryBlobCache.set(key, dataUri);
+  sharedBlobMemoryCache.set(key, dataUri);
   saveAttachmentBlob(key, dataUri).catch(() => {});
   return key;
 }
@@ -1095,14 +1138,14 @@ export function getCachedBlobSync(key?: string | null): string {
   if (!key || typeof key !== 'string') return '';
   const trimmed = key.trim();
   if (!trimmed) return '';
-  const hit = inMemoryBlobCache.get(trimmed);
+  const hit = sharedBlobMemoryCache.get(trimmed);
   if (hit) return hit;
   if (!pendingBlobPreloads.has(trimmed)) {
     pendingBlobPreloads.add(trimmed);
     getAttachmentBlob(trimmed)
       .then((blob) => {
         if (blob) {
-          inMemoryBlobCache.set(trimmed, blob);
+          sharedBlobMemoryCache.set(trimmed, blob);
         }
       })
       .catch(() => {})
@@ -1183,7 +1226,7 @@ export async function prepareAttachmentsForSave(
     memoryAttachments.push(memoryAtt);
 
     if (rawUrl.startsWith('data:')) {
-      inMemoryBlobCache.set(key, rawUrl);
+      sharedBlobMemoryCache.set(key, rawUrl);
       await saveAttachmentBlob(key, rawUrl);
     }
 
@@ -1230,11 +1273,11 @@ export async function resolveAttachmentUrl(att: Attachment | null | undefined): 
 
   const key = att.storageKey || (att.id ? `blob_${att.id}` : '') || getAttachmentStorageKey(att);
   if (key) {
-    const memHit = inMemoryBlobCache.get(key);
+    const memHit = sharedBlobMemoryCache.get(key);
     if (memHit) return memHit;
     const localData = await getAttachmentBlob(key);
     if (localData) {
-      inMemoryBlobCache.set(key, localData);
+      sharedBlobMemoryCache.set(key, localData);
       return localData;
     }
   }
@@ -1784,11 +1827,11 @@ export async function rehydrateDocumentBlobsFromLocal<T>(docData: T): Promise<T>
 
   const resolveKey = async (key?: string): Promise<string> => {
     if (!key || typeof key !== 'string') return '';
-    const mem = inMemoryBlobCache.get(key);
+    const mem = sharedBlobMemoryCache.get(key);
     if (mem) return mem;
     const disk = await getAttachmentBlob(key);
     if (disk) {
-      inMemoryBlobCache.set(key, disk);
+      sharedBlobMemoryCache.set(key, disk);
       return disk;
     }
     return '';
@@ -1921,11 +1964,35 @@ export async function purgeEnquiryAttachments(
     return;
   }
 
+  const storageConfig = resolveWorkspaceStorageConfig(workspaceSettings);
   const purgePromises = attachments.map(async (att) => {
     if (!att || typeof att !== 'object') return;
     const rawUrl = (att as any).url || (att as any).fileUrl || (att as any).downloadURL || (att as any).downloadUrl || '';
     const key = att.storageKey || (att.id ? `blob_${att.id}` : '') || getAttachmentStorageKey(att);
     await deleteFromStorageBucket(rawUrl, workspaceSettings, key);
+
+    const previewUrl = (att as any).preview_url || (att as any).previewUrl || '';
+    if (
+      typeof previewUrl === 'string' &&
+      previewUrl.trim() &&
+      storageConfig?.bucket &&
+      extractBucketObjectPath(previewUrl.trim(), storageConfig.bucket)
+    ) {
+      await deleteFromStorageBucket(previewUrl.trim(), workspaceSettings);
+    }
+
+    const pageKeys = Array.isArray((att as any).rendered_page_keys)
+      ? (att as any).rendered_page_keys
+      : Array.isArray((att as any).renderedPageKeys)
+      ? (att as any).renderedPageKeys
+      : [];
+    if (pageKeys.length > 0) {
+      await Promise.allSettled(
+        pageKeys
+          .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
+          .map((k: string) => deleteAttachmentBlob(k.trim()).catch(() => {}))
+      );
+    }
   });
 
   await Promise.allSettled(purgePromises);
@@ -1944,24 +2011,169 @@ export async function purgeEntityStorageAssets(
 
   const urlsToDelete = new Set<string>();
   const keysToDelete = new Set<string>();
+  const storageConfig = resolveWorkspaceStorageConfig(workspaceSettings);
 
-  const collectAttachment = (att?: Attachment | null) => {
+  const isOwnedCloudStorageUrl = (candidate: unknown): candidate is string => {
+    if (typeof candidate !== 'string') return false;
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return false;
+    if (
+      trimmed.startsWith('enquiries/') ||
+      trimmed.startsWith('products/') ||
+      trimmed.startsWith('branding/') ||
+      trimmed.startsWith('quotations/') ||
+      trimmed.startsWith('procurement/')
+    ) {
+      return true;
+    }
+    if (storageConfig?.bucket && extractBucketObjectPath(trimmed, storageConfig.bucket)) {
+      return true;
+    }
+    return false;
+  };
+
+  const addLocalKey = (key: unknown, onlyEntityScoped: boolean = false) => {
+    if (typeof key !== 'string') return;
+    const trimmed = key.trim();
+    if (!trimmed) return;
+    if (onlyEntityScoped && /^blob_prod(?:uct)?_/i.test(trimmed)) {
+      return;
+    }
+    keysToDelete.add(trimmed);
+  };
+
+  const collectAttachment = (
+    att?: Attachment | Record<string, any> | null,
+    options?: { skipCloudUrls?: boolean; onlyEntityScopedKeys?: boolean }
+  ) => {
     if (!att || typeof att !== 'object') return;
-    const u = (att as any).url || (att as any).fileUrl || (att as any).downloadURL || '';
-    if (typeof u === 'string' && u.trim()) urlsToDelete.add(u.trim());
-    const k = att.storageKey || (att.id ? `blob_${att.id}` : '');
-    if (k) keysToDelete.add(k);
+    const skipCloudUrls = Boolean(options?.skipCloudUrls);
+    const onlyEntityScopedKeys = Boolean(options?.onlyEntityScopedKeys);
+
+    if (!skipCloudUrls) {
+      const u =
+        (att as any).url ||
+        (att as any).fileUrl ||
+        (att as any).downloadURL ||
+        (att as any).downloadUrl ||
+        '';
+      if (typeof u === 'string' && u.trim()) urlsToDelete.add(u.trim());
+
+      const previewUrl = (att as any).preview_url || (att as any).previewUrl || '';
+      if (isOwnedCloudStorageUrl(previewUrl)) {
+        urlsToDelete.add(previewUrl.trim());
+      }
+
+      const rawPages = Array.isArray((att as any).rendered_pages)
+        ? (att as any).rendered_pages
+        : Array.isArray((att as any).renderedPages)
+        ? (att as any).renderedPages
+        : [];
+      rawPages.forEach((pageUrl: unknown) => {
+        if (isOwnedCloudStorageUrl(pageUrl)) {
+          urlsToDelete.add(pageUrl.trim());
+        }
+      });
+    }
+
+    const k = (att as any).storageKey || ((att as any).id ? `blob_${(att as any).id}` : '');
+    addLocalKey(k, onlyEntityScopedKeys);
+
+    const pageKeys = Array.isArray((att as any).rendered_page_keys)
+      ? (att as any).rendered_page_keys
+      : Array.isArray((att as any).renderedPageKeys)
+      ? (att as any).renderedPageKeys
+      : [];
+    pageKeys.forEach((pk: unknown) => addLocalKey(pk, onlyEntityScopedKeys));
+  };
+
+  const collectLineItemsMedia = (lineItems: unknown) => {
+    if (!Array.isArray(lineItems)) return;
+    lineItems.forEach((li: any) => {
+      if (!li || typeof li !== 'object') return;
+      // CRITICAL GUARD: Catalog-linked line items reference shared product assets; never delete shared cloud catalog media.
+      const isCatalogLinked = typeof li.product_id === 'string' && li.product_id.trim().length > 0;
+
+      if (!isCatalogLinked) {
+        if (typeof li.image_url === 'string' && li.image_url.trim()) {
+          urlsToDelete.add(li.image_url.trim());
+        }
+        if (typeof li.secondary_image_url === 'string' && li.secondary_image_url.trim()) {
+          urlsToDelete.add(li.secondary_image_url.trim());
+        }
+        if (typeof li.datasheet_url === 'string' && li.datasheet_url.trim()) {
+          urlsToDelete.add(li.datasheet_url.trim());
+        }
+      }
+
+      addLocalKey(li.image_storage_key, isCatalogLinked);
+      addLocalKey(li.secondary_image_storage_key, isCatalogLinked);
+      addLocalKey(li.datasheet_storage_key, isCatalogLinked);
+
+      if (li.datasheet_attachment && typeof li.datasheet_attachment === 'object') {
+        collectAttachment(li.datasheet_attachment, {
+          skipCloudUrls: isCatalogLinked,
+          onlyEntityScopedKeys: isCatalogLinked
+        });
+      }
+
+      if (Array.isArray(li.sub_components)) {
+        li.sub_components.forEach((sub: any) => {
+          if (!sub || typeof sub !== 'object') return;
+          if (!isCatalogLinked && typeof sub.image_url === 'string' && sub.image_url.trim()) {
+            urlsToDelete.add(sub.image_url.trim());
+          }
+          addLocalKey(sub.image_storage_key, isCatalogLinked);
+        });
+      }
+    });
   };
 
   if (entityType === 'enquiry') {
     if (Array.isArray(entity.attachments)) {
-      entity.attachments.forEach(collectAttachment);
+      entity.attachments.forEach((att: any) => collectAttachment(att));
     }
+    collectLineItemsMedia(entity.line_items);
   } else if (entityType === 'quotation') {
     if (Array.isArray(entity.flyer_attachments)) {
-      entity.flyer_attachments.forEach(collectAttachment);
+      entity.flyer_attachments.forEach((att: any) => collectAttachment(att));
+    }
+    if (Array.isArray(entity.attachments)) {
+      entity.attachments.forEach((att: any) => collectAttachment(att));
     }
     if (entity.pdf_download_url) urlsToDelete.add(entity.pdf_download_url);
+    collectLineItemsMedia(entity.line_items);
+  } else if (entityType === 'project') {
+    if (Array.isArray(entity.attachments)) {
+      entity.attachments.forEach((att: any) => collectAttachment(att));
+    }
+    if (Array.isArray(entity.documents)) {
+      entity.documents.forEach((docItem: any) => collectAttachment(docItem));
+    }
+    if (Array.isArray(entity.deliverables)) {
+      entity.deliverables.forEach((deliv: any) => {
+        if (!deliv || typeof deliv !== 'object') return;
+        collectAttachment(deliv);
+        if (Array.isArray(deliv.attachments)) {
+          deliv.attachments.forEach((att: any) => collectAttachment(att));
+        }
+        if (Array.isArray(deliv.documents)) {
+          deliv.documents.forEach((docItem: any) => collectAttachment(docItem));
+        }
+      });
+    }
+    if (Array.isArray(entity.milestones)) {
+      entity.milestones.forEach((ms: any) => {
+        if (!ms || typeof ms !== 'object') return;
+        if (Array.isArray(ms.attachments)) {
+          ms.attachments.forEach((att: any) => collectAttachment(att));
+        }
+        if (Array.isArray(ms.documents)) {
+          ms.documents.forEach((docItem: any) => collectAttachment(docItem));
+        }
+      });
+    }
+    collectLineItemsMedia(entity.line_items);
   } else if (entityType === 'product') {
     if (entity.image_url) urlsToDelete.add(entity.image_url);
     if (entity.secondary_image_url) urlsToDelete.add(entity.secondary_image_url);
@@ -1971,7 +2183,7 @@ export async function purgeEntityStorageAssets(
     if (entity.datasheet_storage_key) keysToDelete.add(entity.datasheet_storage_key);
     collectAttachment(entity.datasheet_attachment);
     if (Array.isArray(entity.attachments)) {
-      entity.attachments.forEach(collectAttachment);
+      entity.attachments.forEach((att: any) => collectAttachment(att));
     }
     if (Array.isArray(entity.sub_components)) {
       entity.sub_components.forEach((sub: any) => {

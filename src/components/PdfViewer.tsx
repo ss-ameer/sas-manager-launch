@@ -59,16 +59,22 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ pdfUrl, className = '' }) 
   // Load PDF.js and initialize document
   useEffect(() => {
     let active = true;
+    let loadingTask: any = null;
     setLoading(true);
     setError(null);
     setCurrentPage(1);
+
+    const prevDoc = pdfDocRef.current;
+    pdfDocRef.current = null;
+    if (prevDoc && typeof prevDoc.destroy === 'function') {
+      prevDoc.destroy().catch(() => {});
+    }
 
     const initializePdf = async () => {
       try {
         const pdfjs = await loadPdfJs();
         if (!active) return;
 
-        let loadingTask;
         if (pdfUrl.startsWith('data:')) {
           // Parse base64 string directly into Uint8Array for zero-network execution safety
           const base64Index = pdfUrl.indexOf(';base64,');
@@ -88,7 +94,15 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ pdfUrl, className = '' }) 
         }
 
         const pdfDoc = await loadingTask.promise;
-        if (!active) return;
+        if (!active) {
+          if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+            pdfDoc.destroy().catch(() => {});
+          }
+          if (loadingTask && typeof loadingTask.destroy === 'function') {
+            loadingTask.destroy().catch(() => {});
+          }
+          return;
+        }
 
         pdfDocRef.current = pdfDoc;
         setNumPages(pdfDoc.numPages);
@@ -107,7 +121,20 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({ pdfUrl, className = '' }) 
     return () => {
       active = false;
       if (activeRenderTaskRef.current) {
-        activeRenderTaskRef.current.cancel();
+        try {
+          activeRenderTaskRef.current.cancel();
+        } catch {
+          // ignore
+        }
+        activeRenderTaskRef.current = null;
+      }
+      const docToDestroy = pdfDocRef.current;
+      pdfDocRef.current = null;
+      if (docToDestroy && typeof docToDestroy.destroy === 'function') {
+        docToDestroy.destroy().catch(() => {});
+      }
+      if (loadingTask && typeof loadingTask.destroy === 'function') {
+        loadingTask.destroy().catch(() => {});
       }
     };
   }, [pdfUrl]);

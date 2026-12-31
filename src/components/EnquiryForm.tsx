@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Z_STUDIO, Z_NESTED_MODAL, Z_BLOCKING_DIALOG } from '../constants/zIndex';
 import { useEscapeLayer } from '../hooks/useEscapeLayer';
@@ -808,37 +808,13 @@ const CreatableCombobox = ({ value, onChange, onCreateOption, options, placehold
 };
 
 
-const dataUrlBlobCache = new Map<string, string>();
-
 /**
- * Safely converts Base64 Data URLs to Blob URLs to bypass browser sandbox, iframe, 
- * and target="_blank" about:blank blocking behaviors in modern browsers like Chrome and Opera.
+ * Builds a compact deterministic cache key for a Data URL without retaining the full
+ * multi-MB Base64 string as a Map key.
  */
-function getSafeBlobUrl(url: string): string {
-  if (!url) return '';
-  if (!url.startsWith('data:')) return url; // Keep remote URLs unchanged
-
-  const cached = dataUrlBlobCache.get(url);
-  if (cached) return cached;
-
-  try {
-    const arr = url.split(',');
-    const mimeMatch = arr[0].match(/:(.*?);/);
-    const mime = mimeMatch ? mimeMatch[1] : '';
-    const bstr = atob(arr[1]);
-    let n = bstr.length;
-    const u8arr = new Uint8Array(n);
-    while (n--) {
-      u8arr[n] = bstr.charCodeAt(n);
-    }
-    const blob = new Blob([u8arr], { type: mime });
-    const blobUrl = URL.createObjectURL(blob);
-    dataUrlBlobCache.set(url, blobUrl);
-    return blobUrl;
-  } catch (e) {
-    console.error("Failed to convert data URL to blob URL:", e);
-    return url; // Fallback to raw data URL on any error
-  }
+function buildCompactDataUrlKey(url: string, hintKey?: string): string {
+  if (hintKey && hintKey.trim()) return hintKey.trim();
+  return `${url.length}:${url.slice(0, 64)}:${url.slice(-32)}`;
 }
 
 const normalizeAttributeKey = (rawKey: string, rawValue?: string): string => {
@@ -1421,8 +1397,44 @@ export default function EnquiryForm({
     }
   };
 
+  // Component-scoped Blob URL cache keyed by compact key (avoids retaining full multi-MB base64 strings as keys)
+  const dataUrlBlobCacheRef = useRef<Map<string, string>>(new Map());
+
+  /**
+   * Safely converts Base64 Data URLs to Blob URLs to bypass browser sandbox, iframe,
+   * and target="_blank" about:blank blocking behaviors in modern browsers like Chrome and Opera.
+   */
+  const getSafeBlobUrl = useCallback((url: string, hintKey?: string): string => {
+    if (!url) return '';
+    if (!url.startsWith('data:')) return url; // Keep remote URLs unchanged
+
+    const cacheKey = buildCompactDataUrlKey(url, hintKey);
+    const cached = dataUrlBlobCacheRef.current.get(cacheKey);
+    if (cached) return cached;
+
+    try {
+      const arr = url.split(',');
+      const mimeMatch = arr[0].match(/:(.*?);/);
+      const mime = mimeMatch ? mimeMatch[1] : '';
+      const bstr = atob(arr[1]);
+      let n = bstr.length;
+      const u8arr = new Uint8Array(n);
+      while (n--) {
+        u8arr[n] = bstr.charCodeAt(n);
+      }
+      const blob = new Blob([u8arr], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      dataUrlBlobCacheRef.current.set(cacheKey, blobUrl);
+      return blobUrl;
+    } catch (e) {
+      console.error('Failed to convert data URL to blob URL:', e);
+      return url; // Fallback to raw data URL on any error
+    }
+  }, []);
+
   // Revoke cached blob object URLs on unmount to prevent memory leaks
   useEffect(() => {
+    const cacheMap = dataUrlBlobCacheRef.current;
     return () => {
       if (extractionAbortRef.current) {
         try {
@@ -1431,14 +1443,14 @@ export default function EnquiryForm({
           // ignore
         }
       }
-      dataUrlBlobCache.forEach((blobUrl) => {
+      cacheMap.forEach((blobUrl) => {
         try {
           URL.revokeObjectURL(blobUrl);
         } catch {
           // ignore
         }
       });
-      dataUrlBlobCache.clear();
+      cacheMap.clear();
     };
   }, []);
   const [aiConfidence, setAiConfidence] = useState<{
@@ -1455,6 +1467,30 @@ export default function EnquiryForm({
   const [docxPreviewHtml, setDocxPreviewHtml] = useState<string>('');
   const [docxPreviewLoading, setDocxPreviewLoading] = useState<boolean>(false);
   const [docxPreviewError, setDocxPreviewError] = useState<string | null>(null);
+
+  // Revoke stale preview Blob URLs whenever activePreviewUrl changes or clears
+  useEffect(() => {
+    const cacheMap = dataUrlBlobCacheRef.current;
+    const activeKey =
+      activePreviewUrl && activePreviewUrl.startsWith('data:')
+        ? buildCompactDataUrlKey(activePreviewUrl)
+        : null;
+    const staleEntries: Array<[string, string]> = [];
+    cacheMap.forEach((blobUrl, key) => {
+      if (key !== activeKey) {
+        staleEntries.push([key, blobUrl]);
+      }
+    });
+    for (let i = 0; i < staleEntries.length; i++) {
+      const [key, blobUrl] = staleEntries[i];
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {
+        // ignore
+      }
+      cacheMap.delete(key);
+    }
+  }, [activePreviewUrl]);
 
   // Smart Paste Text Preview & Layout Sizing states
   const [pastedSourceText, setPastedSourceText] = useState<string | null>(null);
@@ -2223,35 +2259,44 @@ export default function EnquiryForm({
   const downsampleImage = (blob: Blob): Promise<string> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
-      img.src = URL.createObjectURL(blob);
+      const objectUrl = URL.createObjectURL(blob);
       img.onload = () => {
-        URL.revokeObjectURL(img.src);
+        URL.revokeObjectURL(objectUrl);
         const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const MAX_DIM = 1200; // Optimal resolution for Gemini OCR
-        if (width > MAX_DIM || height > MAX_DIM) {
-          if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
-          } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
+        try {
+          let width = img.width;
+          let height = img.height;
+          const MAX_DIM = 1200; // Optimal resolution for Gemini OCR
+          if (width > MAX_DIM || height > MAX_DIM) {
+            if (width > height) {
+              height = Math.round((height * MAX_DIM) / width);
+              width = MAX_DIM;
+            } else {
+              width = Math.round((width * MAX_DIM) / height);
+              height = MAX_DIM;
+            }
           }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-          const base64 = dataUrl.split(',')[1];
-          resolve(base64);
-        } else {
-          reject(new Error("Could not get canvas context"));
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, width, height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+            const base64 = dataUrl.split(',')[1];
+            resolve(base64);
+          } else {
+            reject(new Error("Could not get canvas context"));
+          }
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
         }
       };
-      img.onerror = (err) => reject(err);
+      img.onerror = (err) => {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      };
+      img.src = objectUrl;
     });
   };
 

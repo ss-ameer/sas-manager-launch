@@ -29,8 +29,95 @@ export interface MutationItem {
   retryCount: number;
 }
 
+export const BLOB_MEMORY_CACHE_MAX_BYTES = 25 * 1024 * 1024; // ~25 MB estimated string length
+export const BLOB_MEMORY_CACHE_MAX_ENTRIES = 60;
+
+/**
+ * Bounded LRU in-memory cache for attachment base64 strings.
+ * Caps both total estimated string length and entry count; IndexedDB remains
+ * the durable backing store on cache miss.
+ */
+export class BoundedBlobLruCache {
+  private readonly entries = new Map<string, string>();
+  private currentBytes = 0;
+
+  constructor(
+    public readonly maxBytes: number = BLOB_MEMORY_CACHE_MAX_BYTES,
+    public readonly maxEntries: number = BLOB_MEMORY_CACHE_MAX_ENTRIES
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get totalBytes(): number {
+    return this.currentBytes;
+  }
+
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+
+  get(key: string): string | undefined {
+    const existing = this.entries.get(key);
+    if (existing === undefined) return undefined;
+    // Refresh recency (move to most-recently-used tail)
+    this.entries.delete(key);
+    this.entries.set(key, existing);
+    return existing;
+  }
+
+  set(key: string, value: string): void {
+    if (!key || typeof value !== 'string') return;
+    const prev = this.entries.get(key);
+    if (prev !== undefined) {
+      this.currentBytes = Math.max(0, this.currentBytes - prev.length);
+      this.entries.delete(key);
+    }
+
+    const entryBytes = value.length;
+    // Never pin a single blob larger than the entire RAM budget; IndexedDB still stores it
+    if (entryBytes > this.maxBytes || this.maxEntries <= 0) {
+      return;
+    }
+
+    // Evict least-recently-used entries until both entry count and byte budget allow insertion
+    while (
+      this.entries.size > 0 &&
+      (this.entries.size >= this.maxEntries || this.currentBytes + entryBytes > this.maxBytes)
+    ) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestVal = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldestVal !== undefined) {
+        this.currentBytes = Math.max(0, this.currentBytes - oldestVal.length);
+      }
+    }
+
+    this.entries.set(key, value);
+    this.currentBytes += entryBytes;
+  }
+
+  delete(key: string): boolean {
+    const existing = this.entries.get(key);
+    if (existing === undefined) return false;
+    this.entries.delete(key);
+    this.currentBytes = Math.max(0, this.currentBytes - existing.length);
+    return true;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.currentBytes = 0;
+  }
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
-const memoryBlobMap = new Map<string, string>();
+export const sharedBlobMemoryCache = new BoundedBlobLruCache(
+  BLOB_MEMORY_CACHE_MAX_BYTES,
+  BLOB_MEMORY_CACHE_MAX_ENTRIES
+);
 
 function getDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -188,7 +275,7 @@ function saveFallbackQueue(queue: MutationItem[]) {
 }
 
 export async function clearAllLocalStores(): Promise<void> {
-  memoryBlobMap.clear();
+  sharedBlobMemoryCache.clear();
   try {
     const db = await getDB();
     for (const storeName of ALL_STORES) {
@@ -211,10 +298,10 @@ export async function clearAllLocalStores(): Promise<void> {
   } catch (_) {}
 }
 
-// Blob & File Attachment Local Storage (Unlimited local size, persistent across reloads)
+// Blob & File Attachment Local Storage (Unlimited local size in IDB, bounded LRU cache in RAM)
 export async function saveAttachmentBlob(key: string, dataUrl: string): Promise<void> {
   if (!key || !dataUrl) return;
-  memoryBlobMap.set(key, dataUrl);
+  sharedBlobMemoryCache.set(key, dataUrl);
   try {
     const db = await getDB();
     if (!db.objectStoreNames.contains('attachment_blobs')) return;
@@ -232,8 +319,9 @@ export async function saveAttachmentBlob(key: string, dataUrl: string): Promise<
 
 export async function getAttachmentBlob(key: string): Promise<string | null> {
   if (!key) return null;
-  if (memoryBlobMap.has(key)) {
-    return memoryBlobMap.get(key) || null;
+  const cached = sharedBlobMemoryCache.get(key);
+  if (cached !== undefined) {
+    return cached || null;
   }
   try {
     const db = await getDB();
@@ -244,7 +332,7 @@ export async function getAttachmentBlob(key: string): Promise<string | null> {
       const req = store.get(key);
       req.onsuccess = () => {
         if (req.result && req.result.dataUrl) {
-          memoryBlobMap.set(key, req.result.dataUrl);
+          sharedBlobMemoryCache.set(key, req.result.dataUrl);
           resolve(req.result.dataUrl);
         } else {
           resolve(null);
@@ -253,13 +341,13 @@ export async function getAttachmentBlob(key: string): Promise<string | null> {
       req.onerror = () => resolve(null);
     });
   } catch (e) {
-    return memoryBlobMap.get(key) || null;
+    return sharedBlobMemoryCache.get(key) || null;
   }
 }
 
 export async function deleteAttachmentBlob(key: string): Promise<void> {
   if (!key) return;
-  memoryBlobMap.delete(key);
+  sharedBlobMemoryCache.delete(key);
   try {
     const db = await getDB();
     if (!db.objectStoreNames.contains('attachment_blobs')) return;

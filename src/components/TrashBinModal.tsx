@@ -13,7 +13,7 @@ import { MetadataRepository } from '../services/repositories/MetadataRepository'
 import { QuotationRepository } from '../services/repositories/QuotationRepository';
 import { ProcurementRepository } from '../services/repositories/ProcurementRepository';
 import { restoreProject, purgeProjectPermanently } from '../services/projectService';
-import { purgeEnquiryAttachments, purgeEntityStorageAssets } from '../services/attachmentStorage';
+import { purgeEntityStorageAssets } from '../services/attachmentStorage';
 
 interface TrashBinModalProps {
   isOpen: boolean;
@@ -382,15 +382,7 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
     try {
       if (item.type === 'enquiry') {
         const enquiry = item.rawItem as Enquiry;
-        const rawAtts = enquiry.attachments;
-        if (Array.isArray(rawAtts) && rawAtts.length > 0) {
-          const strictAttachments: Attachment[] = rawAtts.filter(
-            (att): att is Attachment => Boolean(att && typeof att === 'object')
-          );
-          if (strictAttachments.length > 0) {
-            await purgeEnquiryAttachments(strictAttachments, activeWorkspace?.settings);
-          }
-        }
+        await purgeEntityStorageAssets('enquiry', enquiry, activeWorkspace?.settings);
         await EnquiryRepository.purgePermanent(item.id);
         const snLabel = enquiry.sn ? `Enquiry #${enquiry.sn}` : 'Enquiry';
         if (triggerToast) {
@@ -449,15 +441,7 @@ export const TrashBinModal: React.FC<TrashBinModalProps> = ({
       for (const item of items) {
         if (item.type === 'enquiry') {
           const enquiry = item.rawItem as Enquiry;
-          const rawAtts = enquiry.attachments;
-          if (Array.isArray(rawAtts) && rawAtts.length > 0) {
-            const strictAttachments: Attachment[] = rawAtts.filter(
-              (att): att is Attachment => Boolean(att && typeof att === 'object')
-            );
-            if (strictAttachments.length > 0) {
-              await purgeEnquiryAttachments(strictAttachments, activeWorkspace?.settings);
-            }
-          }
+          await purgeEntityStorageAssets('enquiry', enquiry, activeWorkspace?.settings);
           await EnquiryRepository.purgePermanent(item.id);
         } else if (item.type === 'company') {
           await CompanyRepository.purgeCompanyPermanent(item.id);
