@@ -15,7 +15,8 @@ import {
   findLinkedStudioCatalogProduct,
   resolveOptionalLineItemFlag,
   resolveInitialQuotationNotes,
-  shouldPreserveCustomNotesOnPresetApply
+  shouldPreserveCustomNotesOnPresetApply,
+  resolveRevisionNumber
 } from '../../utils/quotationHydrationHelpers';
 import {
   resolveStudioHydrationTargetKey,
@@ -1174,6 +1175,8 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   const [activeQuotationId, setActiveQuotationId] = useState<string>(
     () => editingQuotation?.id || ''
   );
+  const activeQuotationIdRef = useRef<string>(activeQuotationId);
+  activeQuotationIdRef.current = activeQuotationId;
   const [parentQuotationId, setParentQuotationId] = useState<string | undefined>(
     () => editingQuotation?.parent_quotation_id || editingQuotation?.parent_quote_id
   );
@@ -3710,11 +3713,11 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
   // Load revision chain for the current enquiry so the In-Studio Revision History Switcher is populated
   // and auto-bind to existing R1 Draft if Studio opened before quotations finished loading
   useEffect(() => {
-    let isMounted = true;
+    let ignore = false;
     if (enquiry?.id && activeWorkspaceId) {
       QuotationRepository.getQuotationsForEnquiry(enquiry.id, activeWorkspaceId)
         .then((loaded) => {
-          if (!isMounted) return;
+          if (ignore) return;
           const merged = [...loaded];
           if (
             editingQuotation?.id &&
@@ -3731,7 +3734,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
               auxDocs.push(q);
               continue;
             }
-            const revNum = q.revision_number || 1;
+            const revNum = resolveRevisionNumber(q.revision_number);
             const prev = byRev.get(revNum);
             if (!prev) {
               byRev.set(revNum, q);
@@ -3744,22 +3747,28 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
             }
           }
           const cleanChain = [...Array.from(byRev.values()), ...auxDocs].sort(
-            (a, b) => (a.revision_number || 1) - (b.revision_number || 1)
+            (a, b) => resolveRevisionNumber(a.revision_number) - resolveRevisionNumber(b.revision_number)
           );
           setEnquiryRevisions(cleanChain);
 
           // If Studio was opened without a concrete saved quotation (or with a virtual baseline proposal)
           // while an existing commercial quotation already exists on this enquiry, bind to it in-place
+          // ONLY if the user has not already bound/saved or started making unsaved edits.
+          const currentActiveId = activeQuotationIdRef.current;
           const isUnboundQuoteStudio =
             (!editingQuotation || Boolean((editingQuotation as any)._isBaselineEnquiryProposal)) &&
-            (!activeQuotationId ||
-              activeQuotationId === 'preview_draft' ||
-              activeQuotationId.startsWith('baseline_')) &&
+            (!currentActiveId ||
+              currentActiveId === 'preview_draft' ||
+              currentActiveId.startsWith('baseline_')) &&
             (initialDocumentType || 'quotation') === 'quotation';
+          const hasUnsavedStudioEdits =
+            studioBaselineSnapshotRef.current !== null &&
+            currentStudioSnapshotRef.current !== '' &&
+            currentStudioSnapshotRef.current !== studioBaselineSnapshotRef.current;
 
-          if (isUnboundQuoteStudio) {
+          if (isUnboundQuoteStudio && !hasUnsavedStudioEdits) {
             const quoteRevs = Array.from(byRev.values()).sort(
-              (a, b) => (b.revision_number || 1) - (a.revision_number || 1)
+              (a, b) => resolveRevisionNumber(b.revision_number) - resolveRevisionNumber(a.revision_number)
             );
             const targetExisting =
               quoteRevs.find((q) => (q.status || 'Draft') === 'Draft') ||
@@ -3777,7 +3786,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       setEnquiryRevisions([]);
     }
     return () => {
-      isMounted = false;
+      ignore = true;
     };
   }, [enquiry?.id, activeWorkspaceId, editingQuotation?.id]);
 
@@ -6692,7 +6701,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
             : undefined) ||
           [...enquiryRevisions]
             .filter((doc) => (doc.document_type || 'quotation') === 'quotation')
-            .sort((a, b) => (b.revision_number || 1) - (a.revision_number || 1))
+            .sort((a, b) => resolveRevisionNumber(b.revision_number) - resolveRevisionNumber(a.revision_number))
             .find((doc) => doc.status !== 'Superseded' && doc.status !== 'Declined') ||
           enquiryRevisions.find((doc) => (doc.document_type || 'quotation') === 'quotation')
         : sessionDocDraftsRef.current[nextType] ||
@@ -9505,7 +9514,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
     );
     hydrateStudioFromQuotation(targetQuote);
     triggerToast?.(
-      `Switched to Revision R${targetQuote.revision_number || 1} (${targetQuote.status || 'Draft'})`,
+      `Switched to Revision R${resolveRevisionNumber(targetQuote.revision_number)} (${targetQuote.status || 'Draft'})`,
       'info'
     );
   };
@@ -9528,7 +9537,9 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
               cloned.id!
             )
           : [...withCurrent, cloned];
-      return nextChain.sort((a, b) => (a.revision_number || 1) - (b.revision_number || 1));
+      return nextChain.sort(
+        (a, b) => resolveRevisionNumber(a.revision_number) - resolveRevisionNumber(b.revision_number)
+      );
     });
     hydrateStudioFromQuotation(cloned, { keepDirty: true });
     triggerToast?.(`Cloned as Revision R${cloned.revision_number}`, 'success');
@@ -10561,7 +10572,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
       documentType,
       quotationStatus,
       quoteNumber: liveQuotation.quote_number || '',
-      revisionNumber: liveQuotation.revision_number || 1,
+      revisionNumber: resolveRevisionNumber(liveQuotation.revision_number),
       formattedQuoteRef: liveQuotation.formatted_quote_ref || '',
       quotationIssueDate,
       quotationSubject: (quotationSubject || '').trim(),
@@ -10868,10 +10879,10 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                     <button
                       type="button"
                       onClick={handleCloneAsNextRevision}
-                      title={`Deep-clone current quotation into Revision R${(liveQuotation.revision_number || 1) + 1}`}
+                      title={`Deep-clone current quotation into Revision R${resolveRevisionNumber(liveQuotation.revision_number) + 1}`}
                       className="px-2 py-0.5 text-[11px] font-bold font-mono bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-md transition flex items-center gap-1 cursor-pointer shadow-2xs whitespace-nowrap shrink-0"
                     >
-                      <span>⎘ Clone as R{(liveQuotation.revision_number || 1) + 1}</span>
+                      <span>⎘ Clone as R{resolveRevisionNumber(liveQuotation.revision_number) + 1}</span>
                     </button>
                   )}
 
@@ -10887,7 +10898,8 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                           .map((rev) => {
                             const isCurrent =
                               rev.id === liveQuotation.id ||
-                              rev.revision_number === liveQuotation.revision_number;
+                              resolveRevisionNumber(rev.revision_number) ===
+                                resolveRevisionNumber(liveQuotation.revision_number);
                             const isSuperseded = rev.status === 'Superseded';
                             return (
                               <button
@@ -10903,7 +10915,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                                     : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                                 }`}
                               >
-                                <span>R{rev.revision_number || 1}</span>
+                                <span>R{resolveRevisionNumber(rev.revision_number)}</span>
                                 <span
                                   className={`text-[9px] font-sans font-normal ${
                                     isCurrent ? 'text-indigo-100' : 'text-slate-400'
@@ -10960,7 +10972,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                   {salespersonName && ` • Assigned: ${preparedBy || salespersonName}`}
                   {liveQuotation.parent_quotation_id && documentType === 'quotation' && (
                     <span className="ml-2 text-[10.5px] font-mono text-indigo-600">
-                      • Revision R{liveQuotation.revision_number || 1}
+                      • Revision R{resolveRevisionNumber(liveQuotation.revision_number)}
                     </span>
                   )}
                 </p>
@@ -11352,7 +11364,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
           <div className="px-6 py-2 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-3 flex-wrap text-xs text-amber-900 shrink-0 print:hidden">
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded bg-amber-200 text-amber-950 font-mono font-bold text-[10.5px] uppercase">
-                Superseded Revision R{liveQuotation.revision_number || 1}
+                Superseded Revision R{resolveRevisionNumber(liveQuotation.revision_number)}
               </span>
               <span>
                 You are inspecting a historical superseded revision (
@@ -19597,7 +19609,7 @@ const QuotationStudioModalInner: React.FC<QuotationStudioModalProps> = ({
                                   revisionBadgeTextOverride: e.target.value
                                 }))
                               }
-                              placeholder={`Rev ${liveQuotation.revision_number || 1}`}
+                              placeholder={`Rev ${resolveRevisionNumber(liveQuotation.revision_number)}`}
                               className="w-full px-2 py-1 text-[10.5px] bg-white border border-slate-200 rounded-md font-mono text-slate-700"
                             />
                           )}

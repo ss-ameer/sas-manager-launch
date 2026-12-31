@@ -195,3 +195,12 @@ export function shouldPreserveCustomNotesOnPresetApply(params: {
   }
   return false;
 }
+
+/**
+ * Resolves a quotation revision number while preserving explicit `0` (R0).
+ * Only falls back (default `1`) when `rev` is undefined, null, NaN, or non-finite.
+ */
+export function resolveRevisionNumber(rev: unknown, fallback = 1): number {
+  return typeof rev === 'number' && Number.isFinite(rev) ? rev : fallback;
+}
+

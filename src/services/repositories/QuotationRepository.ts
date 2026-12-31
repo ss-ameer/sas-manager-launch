@@ -26,6 +26,8 @@ import {
 import { sanitizePresetDynamicTemplate } from '../../utils/quotationTokenResolver';
 import {
   calculateOptionalItemsTotals,
+  resolveLineItemSignedTotal,
+  OptionalCheckableLineItem,
   OptionalTotalsResult
 } from '../../utils/optionalTotals';
 import { isNamedOptionGroup } from '../../utils/quotationEngine';
@@ -173,6 +175,9 @@ export class QuotationRepository {
       option_designation?: string;
       item_type?: string;
       classification?: string;
+      sub_components?: any[];
+      package_pricing_mode?: 'itemized' | 'lump_sum';
+      isCompositeContinuation?: boolean;
     }>,
     freightAmount: number = 0,
     taxMode: QuotationTaxMode = 'taxes_extra',
@@ -260,16 +265,8 @@ export class QuotationRepository {
     }
 
     const subtotalFils = filteredItems.reduce((sumFils, item) => {
-      const rawLineTotal =
-        item.total_price !== undefined && item.total_price !== null
-          ? Number(item.total_price) || 0
-          : item.line_total !== undefined && item.line_total !== null
-          ? Number(item.line_total) || 0
-          : (Number(item.quantity) || 0) * (Number(item.unit_price) || 0);
-      const isDiscount =
-        item.item_type === 'discount' ||
-        (item as any).classification === 'Discount / Rebate';
-      const signedLineTotal = isDiscount ? -Math.abs(rawLineTotal) : rawLineTotal;
+      if (item.isCompositeContinuation) return sumFils;
+      const signedLineTotal = resolveLineItemSignedTotal(item as OptionalCheckableLineItem);
       const lineFils = Math.round((signedLineTotal + Math.sign(signedLineTotal || 1) * Number.EPSILON) * 100);
       return sumFils + lineFils;
     }, 0);
@@ -456,7 +453,9 @@ export class QuotationRepository {
           : rawStoredGrand
         : rawStoredGrand > 0
         ? rawStoredGrand
-        : rawSubtotal + rawFreight + rawTaxAmount;
+        : (data.tax_mode || 'taxes_extra') === 'taxes_extra'
+        ? QuotationRepository.roundCurrency(rawSubtotal + rawFreight + rawTaxAmount)
+        : QuotationRepository.roundCurrency(rawSubtotal + rawFreight);
 
     const rawFormattedRef =
       data.formatted_quote_ref || data.quote_ref_no || data.quote_number || '';
@@ -2131,16 +2130,49 @@ export class QuotationRepository {
       ? this.mergeHeaderConfigReplacingOverrides(existing.header_config, updates.header_config)
       : undefined;
 
+    const modifiesFinancialFields =
+      'subtotal' in updates ||
+      'tax_amount' in updates ||
+      'grand_total' in updates ||
+      'freight_amount' in updates;
+    const syncedFinancialTotals =
+      modifiesFinancialFields && updates.financial_totals === undefined
+        ? (() => {
+            const nextSubtotal = this.roundCurrency(
+              Number(updates.subtotal ?? existing.subtotal ?? existing.financial_totals?.subtotal ?? 0) || 0
+            );
+            const nextFreight = this.roundCurrency(
+              Number(updates.freight_amount ?? existing.freight_amount ?? (existing.financial_totals as any)?.freight_amount ?? 0) || 0
+            );
+            const nextTaxAmount = this.roundCurrency(
+              Number(updates.tax_amount ?? existing.tax_amount ?? existing.financial_totals?.tax_amount ?? 0) || 0
+            );
+            const nextGrandTotal = this.roundCurrency(
+              Number(updates.grand_total ?? existing.grand_total ?? existing.financial_totals?.grand_total ?? 0) || 0
+            );
+            return {
+              ...(existing.financial_totals || {}),
+              subtotal: nextSubtotal,
+              total_discount: Number(existing.financial_totals?.total_discount ?? 0) || 0,
+              taxable_amount: this.roundCurrency(nextSubtotal + nextFreight),
+              tax_amount: nextTaxAmount,
+              grand_total: nextGrandTotal
+            };
+          })()
+        : undefined;
+
     const updatedQuote: Quotation = this.sanitizePayloadForFirestoreLimit({
       ...existing,
       ...updates,
       ...(normalizedHeaderConfig ? { header_config: normalizedHeaderConfig } : {}),
+      ...(syncedFinancialTotals ? { financial_totals: syncedFinancialTotals } : {}),
       updatedAt: new Date().toISOString()
     });
 
     const sanitizedUpdates = this.sanitizePayloadForFirestoreLimit({
       ...updates,
       ...(normalizedHeaderConfig ? { header_config: normalizedHeaderConfig } : {}),
+      ...(syncedFinancialTotals ? { financial_totals: syncedFinancialTotals } : {}),
       updatedAt: updatedQuote.updatedAt
     });
 
@@ -2686,7 +2718,10 @@ export class QuotationRepository {
       financial_totals: {
         subtotal: resolvedSubtotal,
         total_discount: Number((quotation as any).financial_totals?.total_discount ?? 0) || 0,
-        taxable_amount: resolvedSubtotal,
+        taxable_amount: this.roundCurrency(
+          resolvedSubtotal +
+            (Number(quotation.freight_amount ?? (quotation as any).financial_totals?.freight_amount ?? 0) || 0)
+        ),
         tax_amount: resolvedTax,
         grand_total: resolvedGrandTotal
       },

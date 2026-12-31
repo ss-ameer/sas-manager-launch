@@ -58,6 +58,7 @@ import {
   shouldSuppressRowOptionGroupBadge,
   filterLineItemsForOptionDisplayMode,
   isOptionalQuotationLineItem,
+  resolveLineItemSignedTotal,
   calculateOptionalItemsTotals,
   shouldShowAlternateTotalWithOptionals,
   DEFAULT_ALTERNATE_TOTAL_WITH_OPTIONALS_LABEL
@@ -68,7 +69,10 @@ import {
   estimateSectionHeaderHeightMm,
   isNamedOptionGroup
 } from '../../utils/quotationEngine';
-import { resolveOptionalLineItemFlag } from '../../utils/quotationHydrationHelpers';
+import {
+  resolveOptionalLineItemFlag,
+  resolveRevisionNumber
+} from '../../utils/quotationHydrationHelpers';
 import {
   QuotationTokenContext,
   buildQuotationTokenMap,
@@ -5564,7 +5568,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
       resolvedRecipientConfig?.revisionSuffixMode !== 'hidden';
     const revBadgeLabel =
       (resolvedRecipientConfig?.revisionBadgeTextOverride || '').trim() ||
-      `Rev ${quotation.revision_number || 1}`;
+      `Rev ${resolveRevisionNumber(quotation.revision_number)}`;
     const showStatusInDoc = resolvedRecipientConfig?.showOfferStatus !== false;
     const statusLabel =
       (resolvedRecipientConfig?.statusTextOverride || '').trim() ||
@@ -6844,13 +6848,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                 if (it.isCompositeContinuation) return;
                 const rawOpt = String(it.option || it.option_group || '').trim();
                 const optLower = rawOpt.toLowerCase();
-                const rawVal = Number(
-                  it.total_price ?? it.line_total ?? (Number(it.quantity) || 1) * (Number(it.unit_price) || 0)
-                );
-                const isDiscount =
-                  (it as any).item_type === 'discount' ||
-                  (it as any).classification === 'Discount / Rebate';
-                const lineVal = isDiscount ? -Math.abs(rawVal) : rawVal;
+                const lineVal = resolveLineItemSignedTotal(it);
 
                 if (isNamedOptionGroup(rawOpt)) {
                   optionSummaryMap.set(rawOpt, (optionSummaryMap.get(rawOpt) || 0) + lineVal);
@@ -6901,13 +6899,13 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
               };
 
               const rawQuoteSubtotal = Number(
-                quotation?.financial_totals?.subtotal ?? quotation?.subtotal ?? 0
+                quotation?.subtotal ?? quotation?.financial_totals?.subtotal ?? 0
               );
               const rawQuoteTaxAmount = Number(
-                quotation?.financial_totals?.tax_amount ?? quotation?.tax_amount ?? 0
+                quotation?.tax_amount ?? quotation?.financial_totals?.tax_amount ?? 0
               );
               const rawQuoteGrandTotal = Number(
-                quotation?.financial_totals?.grand_total ?? quotation?.grand_total ?? 0
+                quotation?.grand_total ?? quotation?.financial_totals?.grand_total ?? 0
               );
               const combinedTotals = computeTotalsForSubtotal(combinedNonAddonSubtotal);
               const singleOptionCalc = computeTotalsForSubtotal(rawQuoteSubtotal);
@@ -7154,7 +7152,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                                   }`}
                                 >
                                   <span>
-                                    {(labels.tax || `VAT (${quotation.tax_rate_percent || 5}%)`).replace(/:$/, '')}:
+                                    {(labels.tax || `VAT (${taxRate}%)`).replace(/:$/, '')}:
                                   </span>
                                   <span
                                     className={`font-mono tabular-nums ${
@@ -7183,7 +7181,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                                     }`}
                                   >
                                     <span>
-                                      {(labels.tax || `VAT (${quotation.tax_rate_percent || 5}% Extra as Applicable)`).replace(/:$/, '')}:
+                                      {(labels.tax || `VAT (${taxRate}% Extra as Applicable)`).replace(/:$/, '')}:
                                     </span>
                                     <span
                                       className={`font-mono tabular-nums ${
@@ -7194,7 +7192,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                                     </span>
                                   </div>
                                   <p className="text-[calc(var(--block-base)*0.85)] text-amber-700 not-italic font-medium">
-                                    * VAT {quotation.tax_rate_percent || 5}% Extra as Applicable to client account
+                                    * VAT {taxRate}% Extra as Applicable to client account
                                   </p>
                                 </div>
                               );
@@ -7216,7 +7214,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
                                     }`}
                                   >
                                     <span>
-                                      {(labels.tax || `VAT (${quotation.tax_rate_percent || 5}%)`).replace(/:$/, '')}:
+                                      {(labels.tax || `VAT (${taxRate}%)`).replace(/:$/, '')}:
                                     </span>
                                     <span
                                       className={`font-mono tabular-nums ${
@@ -8609,24 +8607,122 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
       if (piece.type === 'money_summary') {
         const rows = (piece.moneyRows || []).filter((r) => r.enabled !== false);
         if (rows.length === 0) return null;
+
+        const totalsBlockCfg = resolvedBlocks.find(
+          (b) => b.id === 'totals' || b.type === 'totals'
+        );
+        const taxRateVal = Number(quotation.tax_rate_percent ?? 5);
+        const taxModeVal = quotation.tax_mode || 'taxes_extra';
+        const cleanFreightVal = Math.round((Number(quotation.freight_amount) || 0) * 100) / 100;
+
+        let combinedNonAddonSub = 0;
+        let discountLineItemsAmt = 0;
+        const optSummaryMap = new Map<string, number>();
+
+        rawLineItems.forEach((it) => {
+          if (it.isCompositeContinuation) return;
+          const rawOpt = String(it.option || it.option_group || '').trim();
+          const optLower = rawOpt.toLowerCase();
+          const lineVal = resolveLineItemSignedTotal(it);
+          const isDiscountRow =
+            (it as any).item_type === 'discount' ||
+            (it as any).classification === 'Discount / Rebate';
+          const isOptItem =
+            Boolean(it.is_optional) ||
+            optLower.includes('optional') ||
+            optLower.includes('add-on');
+
+          if (isDiscountRow && !isOptItem) {
+            discountLineItemsAmt += Math.abs(lineVal);
+          }
+
+          if (isNamedOptionGroup(rawOpt)) {
+            optSummaryMap.set(rawOpt, (optSummaryMap.get(rawOpt) || 0) + lineVal);
+            if (!optLower.includes('optional') && !optLower.includes('add-on')) {
+              combinedNonAddonSub += lineVal;
+            }
+          } else if (!isOptItem) {
+            combinedNonAddonSub += lineVal;
+          }
+        });
+
+        const hasMultiOpts = optSummaryMap.size > 1;
+        const computePieceTotals = (subVal: number) => {
+          const cleanSub = Math.round(subVal * 100) / 100;
+          const customAdj = QuotationRepository.computeCustomRowsAdjustment(
+            totalsBlockCfg?.customRows,
+            cleanSub
+          );
+          const taxableBase = Math.round((cleanSub + cleanFreightVal) * 100) / 100;
+          let vatVal = 0;
+          let grandVal = taxableBase;
+          if (taxModeVal === 'tax_exempt' || taxModeVal === 'vat_hidden' || taxRateVal <= 0) {
+            vatVal = 0;
+            grandVal = taxableBase;
+          } else if (taxModeVal === 'vat_excluded_extra') {
+            vatVal = Math.round(taxableBase * (taxRateVal / 100) * 100) / 100;
+            grandVal = taxableBase;
+          } else if (taxModeVal === 'tax_calculated') {
+            vatVal = Math.round((taxableBase - taxableBase / (1 + taxRateVal / 100)) * 100) / 100;
+            grandVal = taxableBase;
+          } else if (taxModeVal === 'taxes_extra') {
+            vatVal = Math.round(taxableBase * (taxRateVal / 100) * 100) / 100;
+            grandVal = Math.round((taxableBase + vatVal) * 100) / 100;
+          }
+          const adjustedGrand = Math.max(0, Math.round((grandVal + customAdj) * 100) / 100);
+          return {
+            subtotal: cleanSub,
+            vat: vatVal,
+            grandTotal: adjustedGrand,
+            unadjustedGrandTotal: grandVal,
+            customAdj
+          };
+        };
+
+        const rawSubVal = Number(quotation?.subtotal ?? quotation?.financial_totals?.subtotal ?? 0);
+        const rawTaxVal = Number(quotation?.tax_amount ?? quotation?.financial_totals?.tax_amount ?? 0);
+        const rawGrandVal = Number(quotation?.grand_total ?? quotation?.financial_totals?.grand_total ?? 0);
+        const combinedPieceCalc = computePieceTotals(combinedNonAddonSub);
+        const singlePieceCalc = computePieceTotals(rawSubVal);
+        const singlePieceGrand =
+          singlePieceCalc.customAdj !== 0 &&
+          Math.abs(rawGrandVal - singlePieceCalc.unadjustedGrandTotal) < 0.02
+            ? singlePieceCalc.grandTotal
+            : rawGrandVal;
+        const resolvedDisplaySubtotal = hasMultiOpts ? combinedPieceCalc.subtotal : rawSubVal;
+        const resolvedDisplayTax = hasMultiOpts ? combinedPieceCalc.vat : rawTaxVal;
+        const resolvedDisplayGrandTotal = hasMultiOpts
+          ? combinedPieceCalc.grandTotal
+          : singlePieceGrand;
+        const activeCustomAdj = hasMultiOpts
+          ? combinedPieceCalc.customAdj
+          : singlePieceCalc.customAdj;
+        const customDiscountAmt = activeCustomAdj < 0 ? Math.abs(activeCustomAdj) : 0;
+        const resolvedDiscountAmount =
+          Math.round((discountLineItemsAmt + customDiscountAmt) * 100) / 100 ||
+          Math.abs(Number(quotation?.financial_totals?.total_discount ?? 0) || 0);
+
         return (
           <div key={piece.id} className="space-y-1 text-[var(--block-base)]">
             {rows.map((r) => {
               let liveVal = r.value || '';
-              if (r.rowType === 'subtotal') liveVal = formatCurrency(quotation.subtotal || 0);
+              if (r.rowType === 'subtotal') liveVal = formatCurrency(resolvedDisplaySubtotal);
               else if (r.rowType === 'discount') {
-                liveVal = `${Number((quotation as any).discount_percent || 0)}%`;
+                liveVal =
+                  resolvedDiscountAmount > 0
+                    ? `-${formatCurrency(resolvedDiscountAmount)}`
+                    : formatCurrency(0);
               } else if (r.rowType === 'freight') {
-                liveVal = formatCurrency(quotation.freight_amount || 0);
+                liveVal = formatCurrency(cleanFreightVal);
               } else if (r.rowType === 'tax') {
                 liveVal =
-                  quotation.tax_mode === 'tax_exempt'
+                  taxModeVal === 'tax_exempt'
                     ? 'Tax Exempt (0%)'
-                    : formatCurrency(quotation.tax_amount || 0);
+                    : formatCurrency(resolvedDisplayTax);
               } else if (r.rowType === 'grand_total') {
-                liveVal = formatCurrency(quotation.grand_total || 0);
+                liveVal = formatCurrency(resolvedDisplayGrandTotal);
               } else if (r.rowType === 'amount_in_words') {
-                liveVal = amountToWords(Number(quotation.grand_total || 0), currency);
+                liveVal = amountToWords(resolvedDisplayGrandTotal, currency);
               } else {
                 liveVal = resolveQuotationTokens(r.value || '', tokenContext);
               }
@@ -11448,7 +11544,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
       resolvedRecipientConfig.revisionSuffixMode !== 'hidden';
     const revBadgeText = resolveQuotationTokens(
       (resolvedRecipientConfig.revisionBadgeTextOverride || '').trim() ||
-        `Rev ${quotation.revision_number || 1}`,
+        `Rev ${resolveRevisionNumber(quotation.revision_number)}`,
       tokenContext
     );
     const showStatusRow = resolvedRecipientConfig.showOfferStatus !== false;
@@ -12073,7 +12169,7 @@ const QuotationDocumentInner: React.FC<QuotationDocumentProps> = ({
       const showPoBadge = poMeta?.show_badge !== false && showRevBadge;
       const poBadgeText =
         (poMeta?.badge_text || resolvedRecipientConfig.revisionBadgeTextOverride || '').trim() ||
-        `Rev ${quotation.revision_number || 1}`;
+        `Rev ${resolveRevisionNumber(quotation.revision_number)}`;
 
       return (
         <div
@@ -15850,7 +15946,7 @@ class QuotationDocumentErrorBoundary extends Component<
 }
 
 export const QuotationDocument: React.FC<QuotationDocumentProps> = (props) => {
-  const resetKey = `${props.quotation?.id || 'doc'}_${props.quotation?.revision_number || 1}_${
+  const resetKey = `${props.quotation?.id || 'doc'}_${resolveRevisionNumber(props.quotation?.revision_number)}_${
     Array.isArray(props.quotation?.line_items) ? props.quotation.line_items.length : 0
   }`;
   return (

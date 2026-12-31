@@ -154,7 +154,7 @@ export function resolveLineItemOptionBadges(
   };
 }
 
-function resolveLineItemSignedTotal(item: OptionalCheckableLineItem): number {
+export function resolveLineItemSignedTotal(item: OptionalCheckableLineItem): number {
   const hasCompositeSubRows =
     Array.isArray(item.sub_components) && item.sub_components.length > 0;
   const subComponentsPriceSum = hasCompositeSubRows
@@ -177,6 +177,12 @@ function resolveLineItemSignedTotal(item: OptionalCheckableLineItem): number {
         (parentUnitPriceNum === 0 ||
           Math.abs(parentUnitPriceNum - subComponentsPriceSum) <= 0.05)));
 
+  const parsedQty =
+    item.quantity !== undefined && item.quantity !== null && String(item.quantity).trim() !== ''
+      ? Number(item.quantity)
+      : NaN;
+  const hasExplicitQty = Number.isFinite(parsedQty);
+
   let rawLineTotal: number;
   const explicitTotal =
     item.total_price !== undefined && item.total_price !== null
@@ -190,11 +196,13 @@ function resolveLineItemSignedTotal(item: OptionalCheckableLineItem): number {
     subComponentsPriceSum > 0 &&
     (!explicitTotal || explicitTotal === 0)
   ) {
-    rawLineTotal = (Number(item.quantity) || 1) * subComponentsPriceSum;
+    const itemizedQty = hasExplicitQty ? parsedQty : 1;
+    rawLineTotal = itemizedQty * subComponentsPriceSum;
   } else if (explicitTotal !== undefined && Number.isFinite(explicitTotal)) {
     rawLineTotal = explicitTotal;
   } else {
-    rawLineTotal = (Number(item.quantity) || 0) * parentUnitPriceNum;
+    const regularQty = hasExplicitQty ? parsedQty : 0;
+    rawLineTotal = regularQty * parentUnitPriceNum;
   }
 
   const isDiscount =

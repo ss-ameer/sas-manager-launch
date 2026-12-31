@@ -1465,9 +1465,9 @@ export function buildQuotationTokenMap(ctx?: QuotationTokenContext | null): Reco
 
   const currency =
     q.receipt_metadata?.currency || q.currency || (!frozen ? enq.currency : '') || 'AED';
-  const rawSubtotal = (q as any).financial_totals?.subtotal ?? q.subtotal ?? 0;
-  const rawTaxAmount = (q as any).financial_totals?.tax_amount ?? q.tax_amount ?? 0;
-  const rawGrandTotal = (q as any).financial_totals?.grand_total ?? q.grand_total ?? 0;
+  const rawSubtotal = q.subtotal ?? (q as any).financial_totals?.subtotal ?? 0;
+  const rawTaxAmount = q.tax_amount ?? (q as any).financial_totals?.tax_amount ?? 0;
+  const rawGrandTotal = q.grand_total ?? (q as any).financial_totals?.grand_total ?? 0;
   const subtotal = `${currency} ${formatAmount(rawSubtotal)}`;
   const freightAmount = `${currency} ${formatAmount(q.freight_amount)}`;
   const vatAmount = `${currency} ${formatAmount(rawTaxAmount)}`;

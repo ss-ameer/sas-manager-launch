@@ -5,7 +5,14 @@ import { useEscapeLayer } from '../hooks/useEscapeLayer';
 import { ESCAPE_PRIORITY_STUDIO, ESCAPE_PRIORITY_NESTED_MODAL, ESCAPE_PRIORITY_BLOCKING_DIALOG } from '../utils/escapeStack';
 import { sanitizeAuditPayload } from '../utils/sanitizeAuditLog';
 import { mergeFreshSubComponentsIntoStudioSubs } from '../utils/catalogVariantUtils';
-import { findSafeCatalogMatchForExtractedItem } from '../utils/quotationHydrationHelpers';
+import {
+  findSafeCatalogMatchForExtractedItem,
+  resolveRevisionNumber
+} from '../utils/quotationHydrationHelpers';
+import {
+  mergeRehydratedLineItemBlobs,
+  mergeRehydratedAttachmentsBlobs
+} from '../utils/blobRehydrationMerge';
 import {
   prepareAttachmentsForSave,
   resolveAttachmentUrl,
@@ -2767,6 +2774,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
   }, [isEditing, enquiryToEdit, user, activeWorkspace]);
 
   const hydratedEnquiryKeyRef = useRef<string | object | null>(null);
+  const enquiryHydrationEpochRef = useRef<number>(0);
   const hasDefaultedNewSalespersonRef = useRef<boolean>(false);
 
   // Load edit values (guarded by enquiry identity ref so background updates to `companies` or
@@ -2775,6 +2783,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     if (!enquiryToEdit) {
       if (hydratedEnquiryKeyRef.current !== null) {
         hydratedEnquiryKeyRef.current = null;
+        enquiryHydrationEpochRef.current += 1;
         hasDefaultedNewSalespersonRef.current = false;
         needsFormBaselineCaptureRef.current = true;
       }
@@ -2786,6 +2795,8 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       return;
     }
     hydratedEnquiryKeyRef.current = currentHydrationKey;
+    const hydrationEpoch = ++enquiryHydrationEpochRef.current;
+    let ignore = false;
     hasDefaultedNewSalespersonRef.current = true;
     needsFormBaselineCaptureRef.current = true;
 
@@ -2973,8 +2984,13 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
     if (parsedItems.length > 0) {
       rehydrateDocumentBlobsFromLocal({ line_items: parsedItems })
         .then((rehydrated) => {
+          if (ignore || enquiryHydrationEpochRef.current !== hydrationEpoch) return;
           if (rehydrated?.line_items) {
-            setLineItems(rehydrateLineItemsFromCatalog(rehydrated.line_items, products));
+            const rehydratedWithCatalog = rehydrateLineItemsFromCatalog(
+              rehydrated.line_items,
+              products
+            );
+            setLineItems((prev) => mergeRehydratedLineItemBlobs(prev, rehydratedWithCatalog));
           }
         })
         .catch(() => {});
@@ -2990,14 +3006,17 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
             url: resolvedUrl || att.url || ''
           };
         })
-      ).then((resolved) => {
-        setAttachments(resolved);
-        if (resolved.length > 0 && resolved[0].url) {
-          setActivePreviewUrl(resolved[0].url);
-          setPreviewFileName(resolved[0].name);
-          setPreviewFileType(resolved[0].type || 'application/pdf');
-        }
-      });
+      )
+        .then((resolved) => {
+          if (ignore || enquiryHydrationEpochRef.current !== hydrationEpoch) return;
+          setAttachments((prev) => mergeRehydratedAttachmentsBlobs(prev, resolved));
+          if (resolved.length > 0 && resolved[0].url) {
+            setActivePreviewUrl((prev) => prev || resolved[0].url);
+            setPreviewFileName((prev) => prev || resolved[0].name);
+            setPreviewFileType((prev) => prev || resolved[0].type || 'application/pdf');
+          }
+        })
+        .catch(() => {});
     }
 
     const matchedComp = companies.find((c) => c.id === enquiryToEdit.company_id);
@@ -3007,6 +3026,9 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
       setCompanySearch('');
       setCompanyId('');
     }
+    return () => {
+      ignore = true;
+    };
   }, [enquiryToEdit]);
 
   // Non-destructive backfill for company display label if `companies` loads after initial hydration
@@ -5953,12 +5975,31 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               };
             });
             const resolvedTaxMode = taxMode || activeDraftQuote.tax_mode || 'taxes_extra';
+            const syncedFreight = QuotationRepository.roundCurrency(
+              Number(activeDraftQuote.freight_amount) || 0
+            );
             const totals = QuotationRepository.calculateTotals(
               updatedQuoteLineItems as any,
-              activeDraftQuote.freight_amount || 0,
+              syncedFreight,
               resolvedTaxMode,
               activeDraftQuote.tax_rate_percent ?? 5,
               activeDraftQuote.option_display_mode
+            );
+            const draftTotalsBlock = Array.isArray(activeDraftQuote.layout_blocks)
+              ? activeDraftQuote.layout_blocks.find(
+                  (b) => b.id === 'totals' || b.type === 'totals'
+                )
+              : undefined;
+            const customRowsAdjustment = QuotationRepository.computeCustomRowsAdjustment(
+              draftTotalsBlock?.customRows,
+              totals.subtotal
+            );
+            const adjustedGrandTotal = Math.max(
+              0,
+              QuotationRepository.roundCurrency(totals.grand_total + customRowsAdjustment)
+            );
+            const syncedTaxableAmount = QuotationRepository.roundCurrency(
+              totals.subtotal + syncedFreight
             );
             const assignedRep = resolveSalespersonName(updatedDoc);
             const rawSyncedRef = (updatedDoc.quote_ref_no || quoteRefNo || '').trim();
@@ -5967,7 +6008,7 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               .replace(/\/Rev\.?\s*\d+$/i, '')
               .replace(/\s*\(Rev\.?\s*\d+\)$/i, '')
               .trim();
-            const draftRevNum = Math.max(1, Number(activeDraftQuote.revision_number) || 1);
+            const draftRevNum = resolveRevisionNumber(activeDraftQuote.revision_number);
             const draftSuffixMode = activeDraftQuote.recipient_config?.revisionSuffixMode;
             const syncedFormattedQuoteRef =
               draftSuffixMode === 'custom'
@@ -6014,7 +6055,15 @@ Sl. No. Description Qty Unit Price (AED) Total Amount (AED)
               tax_mode: resolvedTaxMode,
               subtotal: totals.subtotal,
               tax_amount: totals.tax_amount,
-              grand_total: totals.grand_total,
+              grand_total: adjustedGrandTotal,
+              financial_totals: {
+                ...(activeDraftQuote.financial_totals || {}),
+                subtotal: totals.subtotal,
+                total_discount: Number(activeDraftQuote.financial_totals?.total_discount ?? 0) || 0,
+                taxable_amount: syncedTaxableAmount,
+                tax_amount: totals.tax_amount,
+                grand_total: adjustedGrandTotal
+              },
               updated_at: new Date().toISOString()
             });
           }
